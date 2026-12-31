@@ -1,4 +1,4 @@
-const CACHE_NAME = 'folioscan-v3';
+const CACHE_NAME = 'folioscan-v4';
 const APP_SHELL = [
   '/',
   '/index.html',
