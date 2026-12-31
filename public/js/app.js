@@ -1089,6 +1089,23 @@
   /* ----------------------------------------------------------------
      PDF Export Modal
      ---------------------------------------------------------------- */
+  function isNativeAndroid() {
+    return Boolean(window.AndroidBridge && window.AndroidBridge.isAndroidApp && window.AndroidBridge.isAndroidApp());
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  }
+
   function openExportModal() {
     const doc = state.activeDoc;
     if (!doc) return;
@@ -1100,7 +1117,8 @@
     state.lastPdfBlob = null;
     updateExportLayoutUI();
     $('export-status').classList.add('hidden');
-    $('btn-export-share').classList.toggle('hidden', !(navigator.share && navigator.canShare));
+    const canShare = isNativeAndroid() || Boolean(navigator.share && navigator.canShare);
+    $('btn-export-share').classList.toggle('hidden', !canShare);
     $('modal-export').classList.remove('hidden');
   }
 
@@ -1128,6 +1146,26 @@
       const fileName = `${safeFileName(doc.title)}${suffix}.pdf`;
       state.lastPdfBlob = blob;
       state.lastPdfName = fileName;
+
+      // Native Android APK bridge (saves to Downloads/FolioScan or opens Android Share sheet)
+      if (isNativeAndroid()) {
+        const b64 = await blobToBase64(blob);
+        if (action === 'share') {
+          const ok = window.AndroidBridge.sharePdf(b64, fileName);
+          status.textContent = ok
+            ? `Opened share sheet for ${fileName} (${Math.round(blob.size / 1024)} KB)`
+            : 'Could not open share sheet.';
+        } else {
+          const res = window.AndroidBridge.savePdf(b64, fileName);
+          if (res && res.startsWith('OK:')) {
+            status.textContent = `Saved to ${res.slice(3)} (${Math.round(blob.size / 1024)} KB)`;
+            toast('PDF saved to Downloads/FolioScan');
+          } else {
+            status.textContent = res || 'Could not save PDF.';
+          }
+        }
+        return;
+      }
 
       if (action === 'share' && navigator.share && navigator.canShare) {
         const file = new File([blob], fileName, { type: 'application/pdf' });
@@ -1432,9 +1470,39 @@
   }
 
   /* ----------------------------------------------------------------
+     Android Hardware / Gesture Back Button Handler
+     ---------------------------------------------------------------- */
+  window.__folioHandleBack = function () {
+    const modals = [
+      { id: 'modal-camera', close: closeCamera },
+      { id: 'modal-editor', close: () => $('modal-editor').classList.add('hidden') },
+      { id: 'modal-arrange', close: () => $('modal-arrange').classList.add('hidden') },
+      { id: 'modal-reader', close: () => $('modal-reader').classList.add('hidden') },
+      { id: 'modal-export', close: () => $('modal-export').classList.add('hidden') }
+    ];
+    for (const m of modals) {
+      if (!$(m.id).classList.contains('hidden')) {
+        m.close();
+        return true;
+      }
+    }
+    if (state.swapSourceId) {
+      state.swapSourceId = null;
+      renderWorkspace();
+      return true;
+    }
+    if ($('view-workspace').classList.contains('view-active')) {
+      showView('view-library');
+      renderLibrary();
+      return true;
+    }
+    return false;
+  };
+
+  /* ----------------------------------------------------------------
      Boot
      ---------------------------------------------------------------- */
-  if ('serviceWorker' in navigator) {
+  if ('serviceWorker' in navigator && !isNativeAndroid()) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     });
