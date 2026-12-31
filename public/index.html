@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#182026">
+  <meta name="description" content="FolioScan is a mobile-first document and book scanner. Capture pages sequentially, arrange exact left and right book spreads, and export offline PDFs.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>FolioScan — Doc &amp; Book Scanner</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <!-- Hidden global file inputs -->
+  <input id="input-gallery" type="file" accept="image/*" multiple hidden>
+  <input id="input-native-camera" type="file" accept="image/*" capture="environment" hidden>
+  <input id="input-retake-camera" type="file" accept="image/*" capture="environment" hidden>
+
+  <!-- APP SHELL -->
+  <div id="app" class="app-shell">
+
+    <!-- LIBRARY VIEW -->
+    <section id="view-library" class="view view-active" aria-label="Document Library">
+      <header class="topbar">
+        <div class="brand">
+          <img src="/assets/icon-192.png" alt="" class="brand-icon" width="32" height="32">
+          <span class="brand-name">FolioScan</span>
+        </div>
+        <button id="btn-install-pwa" class="btn btn-ghost btn-sm hidden" type="button">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          Install
+        </button>
+      </header>
+
+      <main class="library-main">
+        <div class="library-hero">
+          <h1 class="hero-title">Scan pages, arrange real books.</h1>
+          <p class="hero-subtitle">Capture documents one page at a time or place every page on the exact left or right side of any spread.</p>
+          <div class="hero-actions">
+            <button id="btn-new-single" class="mode-card" type="button">
+              <span class="mode-card-icon">
+                <svg viewBox="0 0 24 24" class="icon"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>
+              </span>
+              <span class="mode-card-text">
+                <strong>Single Pages</strong>
+                <small>Stack one page after another</small>
+              </span>
+            </button>
+            <button id="btn-new-book" class="mode-card mode-card-book" type="button">
+              <span class="mode-card-icon">
+                <svg viewBox="0 0 24 24" class="icon"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H11a2 2 0 0 1 2 2v15a1.5 1.5 0 0 0-1.5-1.5h-7A2.5 2.5 0 0 1 2 16V5.5Z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H13a2 2 0 0 0-2 2v15a1.5 1.5 0 0 1 1.5-1.5h7A2.5 2.5 0 0 0 22 16V5.5Z"/></svg>
+              </span>
+              <span class="mode-card-text">
+                <strong>Book Mode</strong>
+                <small>Left &amp; right spread system</small>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <section class="library-section" aria-labelledby="library-heading">
+          <div class="section-header">
+            <h2 id="library-heading" class="section-title">Your Scans</h2>
+            <button id="btn-load-sample" class="btn btn-text btn-sm" type="button">Load Sample Book</button>
+          </div>
+          <div id="doc-list" class="doc-grid"></div>
+          <div id="doc-empty" class="empty-state hidden">
+            <div class="empty-illustration" aria-hidden="true">
+              <svg viewBox="0 0 64 48" fill="none">
+                <rect x="6" y="8" width="24" height="32" rx="3" fill="#FFFFFF" stroke="#182026" stroke-opacity="0.18" stroke-width="1.5"/>
+                <rect x="34" y="8" width="24" height="32" rx="3" fill="#FFFFFF" stroke="#182026" stroke-opacity="0.18" stroke-width="1.5"/>
+                <line x1="32" y1="6" x2="32" y2="42" stroke="#C85A17" stroke-width="2" stroke-dasharray="3 3"/>
+                <line x1="12" y1="18" x2="24" y2="18" stroke="#182026" stroke-opacity="0.25" stroke-width="2" stroke-linecap="round"/>
+                <line x1="12" y1="24" x2="22" y2="24" stroke="#182026" stroke-opacity="0.2" stroke-width="2" stroke-linecap="round"/>
+                <line x1="40" y1="18" x2="52" y2="18" stroke="#182026" stroke-opacity="0.25" stroke-width="2" stroke-linecap="round"/>
+                <line x1="40" y1="24" x2="49" y2="24" stroke="#182026" stroke-opacity="0.2" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <h3>No scans saved yet</h3>
+            <p>Start a Single Pages scan or open Book Mode to place pages on exact left and right sides.</p>
+            <div class="empty-actions">
+              <button id="btn-empty-sample" class="btn btn-secondary" type="button">Try Sample Book</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </section>
+
+    <!-- WORKSPACE VIEW -->
+    <section id="view-workspace" class="view" aria-label="Document Workspace">
+      <header class="topbar workspace-topbar">
+        <button id="btn-back" class="icon-btn" type="button" aria-label="Back to library">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div class="workspace-title-wrap">
+          <input id="input-doc-title" class="doc-title-input" type="text" aria-label="Document title" maxlength="80" placeholder="Untitled Scan">
+          <span id="workspace-meta" class="workspace-meta">0 pages</span>
+        </div>
+        <div class="workspace-top-actions">
+          <button id="btn-reader" class="icon-btn" type="button" aria-label="Preview reader" title="Preview">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button id="btn-export-open" class="btn btn-primary btn-sm" type="button">Export</button>
+        </div>
+      </header>
+
+      <!-- Mode switch bar -->
+      <div class="workspace-toolbar">
+        <div class="segmented" role="tablist" aria-label="Document mode">
+          <button id="tab-single" class="seg-btn" role="tab" type="button" aria-selected="false">Single Pages</button>
+          <button id="tab-book" class="seg-btn" role="tab" type="button" aria-selected="true">Book Spreads</button>
+        </div>
+        <label id="cover-toggle-wrap" class="cover-toggle">
+          <input id="chk-cover-right" type="checkbox">
+          <span>Cover on right</span>
+        </label>
+      </div>
+
+      <div id="swap-banner" class="swap-banner hidden" role="status">
+        <span id="swap-banner-text">Tap another page to swap positions</span>
+        <button id="btn-cancel-swap" class="btn btn-text btn-sm" type="button">Cancel</button>
+      </div>
+
+      <!-- Canvas area -->
+      <main id="workspace-scroll" class="workspace-main">
+        <div id="single-list" class="single-list hidden"></div>
+        <div id="book-spreads" class="book-spreads hidden"></div>
+        <div id="workspace-empty" class="empty-state compact hidden">
+          <h3 id="ws-empty-title">Ready for Page 1</h3>
+          <p id="ws-empty-desc">Tap Camera below to snap your first page, or upload photos from your phone.</p>
+        </div>
+      </main>
+
+      <!-- Fixed bottom action bar -->
+      <nav class="action-dock" aria-label="Scan actions">
+        <button id="btn-dock-gallery" class="dock-btn" type="button">
+          <svg viewBox="0 0 24 24" class="icon"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>
+          <span>Gallery</span>
+        </button>
+        <button id="btn-dock-camera" class="dock-btn dock-btn-primary" type="button">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z"/><circle cx="12" cy="13" r="3.5"/></svg>
+          <span>Scan Page</span>
+        </button>
+        <button id="btn-dock-blank" class="dock-btn" type="button" title="Insert blank page">
+          <svg viewBox="0 0 24 24" class="icon"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M12 9v6M9 12h6"/></svg>
+          <span>Blank</span>
+        </button>
+      </nav>
+    </section>
+
+  </div>
+
+  <!-- LIVE CAMERA CAPTURE MODAL -->
+  <div id="modal-camera" class="modal fullscreen-modal hidden" role="dialog" aria-modal="true" aria-label="Camera Scanner">
+    <div class="camera-topbar">
+      <button id="btn-cam-close" class="cam-icon-btn" type="button" aria-label="Close camera">
+        <svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+      <div id="cam-slot-indicator" class="cam-slot-pill">Single · Page 1</div>
+      <div class="cam-top-right">
+        <button id="btn-cam-torch" class="cam-icon-btn hidden" type="button" aria-label="Toggle flash">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/></svg>
+        </button>
+        <button id="btn-cam-flip" class="cam-icon-btn hidden" type="button" aria-label="Switch camera">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M20 7h-3l-2-2H9L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Z"/><path d="m9 13 2-2 2 2M15 13l-2 2-2-2"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="camera-stage">
+      <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
+      <canvas id="camera-preview-canvas" class="camera-preview-canvas hidden"></canvas>
+      <div id="camera-frame-guide" class="frame-guide" aria-hidden="true">
+        <span class="corner tl"></span>
+        <span class="corner tr"></span>
+        <span class="corner bl"></span>
+        <span class="corner br"></span>
+        <span id="frame-side-label" class="frame-side-label hidden">LEFT PAGE</span>
+      </div>
+      <div id="camera-fallback" class="camera-fallback hidden">
+        <svg viewBox="0 0 24 24" class="icon icon-lg"><path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z"/><circle cx="12" cy="13" r="3.5"/></svg>
+        <p id="camera-fallback-msg">Camera stream unavailable in this browser view. Use your phone camera or pick a photo.</p>
+        <div class="fallback-actions">
+          <button id="btn-fallback-camera" class="btn btn-primary" type="button">Open Phone Camera</button>
+          <button id="btn-fallback-gallery" class="btn btn-secondary" type="button">Choose Photo</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Book mode quick side switcher during capture -->
+    <div id="cam-book-bar" class="cam-book-bar hidden">
+      <button id="btn-cam-side-left" class="cam-side-btn" type="button">Left Page</button>
+      <button id="btn-cam-side-right" class="cam-side-btn" type="button">Right Page</button>
+    </div>
+
+    <!-- Shutter Controls -->
+    <div id="cam-controls" class="camera-controls">
+      <button id="btn-cam-gallery" class="cam-util-btn" type="button" aria-label="Import from gallery">
+        <svg viewBox="0 0 24 24" class="icon"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>
+        <span>Gallery</span>
+      </button>
+      <button id="btn-cam-shutter" class="shutter-btn" type="button" aria-label="Capture page">
+        <span class="shutter-inner"></span>
+      </button>
+      <button id="btn-cam-done" class="cam-util-btn" type="button">
+        <span id="cam-count-badge" class="cam-count-badge">0</span>
+        <span>Done</span>
+      </button>
+    </div>
+
+    <!-- Post-Shot Review Controls -->
+    <div id="cam-review" class="cam-review hidden">
+      <div class="filter-strip" id="cam-filter-strip">
+        <button class="filter-chip active" data-filter="original" type="button">Original</button>
+        <button class="filter-chip" data-filter="magic" type="button">Magic Color</button>
+        <button class="filter-chip" data-filter="bw" type="button">B&amp;W Scan</button>
+        <button class="filter-chip" data-filter="gray" type="button">Grayscale</button>
+        <button class="filter-chip chip-icon" id="btn-cam-rotate" type="button" aria-label="Rotate 90 degrees">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+      </div>
+      <div class="review-actions">
+        <button id="btn-cam-retake" class="btn btn-cam-ghost" type="button">Retake</button>
+        <button id="btn-cam-keep-done" class="btn btn-cam-ghost" type="button">Keep &amp; Finish</button>
+        <button id="btn-cam-keep-next" class="btn btn-primary" type="button">Keep &amp; Next</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ARRANGE / PLACEMENT SHEET (Core Left/Right Feature) -->
+  <div id="modal-arrange" class="modal sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Arrange page position">
+    <div class="sheet">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h2 id="arrange-title">Arrange Page</h2>
+        <button id="btn-arrange-close" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <div class="arrange-selected">
+          <img id="arrange-thumb" src="" alt="" class="arrange-thumb">
+          <div>
+            <strong id="arrange-page-label">Page 1</strong>
+            <p id="arrange-current-pos" class="muted">Spread 1 · Right side</p>
+          </div>
+        </div>
+
+        <!-- Tab switcher: Relative to Page vs Exact Slot -->
+        <div class="segmented segmented-sm" role="tablist">
+          <button id="arrange-tab-relative" class="seg-btn active" type="button">Relative to Page</button>
+          <button id="arrange-tab-slot" class="seg-btn" type="button">Exact Spread Slot</button>
+        </div>
+
+        <!-- Relative placement -->
+        <div id="arrange-panel-relative" class="arrange-panel">
+          <label class="field-label" for="sel-arrange-side">Place this page on the:</label>
+          <div class="side-choice-grid">
+            <button type="button" class="choice-pill active" data-side="left" id="btn-choice-left">
+              <span class="mini-spread"><span class="ms-l fill"></span><span class="ms-r"></span></span>
+              <span>LEFT side</span>
+            </button>
+            <button type="button" class="choice-pill" data-side="right" id="btn-choice-right">
+              <span class="mini-spread"><span class="ms-l"></span><span class="ms-r fill"></span></span>
+              <span>RIGHT side</span>
+            </button>
+            <button type="button" class="choice-pill" data-side="swap" id="btn-choice-swap">
+              <span class="mini-spread"><span class="ms-l fill"></span><span class="ms-r fill"></span></span>
+              <span>SWAP with</span>
+            </button>
+          </div>
+
+          <label class="field-label" for="sel-arrange-target">of this page number:</label>
+          <select id="sel-arrange-target" class="select-input"></select>
+
+          <div id="arrange-preview-note" class="preview-note">
+            Select a target page to see where this page will sit.
+          </div>
+        </div>
+
+        <!-- Exact spread/slot placement -->
+        <div id="arrange-panel-slot" class="arrange-panel hidden">
+          <div class="slot-form-row">
+            <div>
+              <label class="field-label" for="sel-slot-spread">Spread #</label>
+              <select id="sel-slot-spread" class="select-input"></select>
+            </div>
+            <div>
+              <label class="field-label" for="sel-slot-side">Side</label>
+              <select id="sel-slot-side" class="select-input">
+                <option value="left">Left side (Verso)</option>
+                <option value="right">Right side (Recto)</option>
+              </select>
+            </div>
+          </div>
+          <p class="field-hint">Moving directly swaps with whatever is currently in that slot so other spreads stay untouched.</p>
+        </div>
+
+        <button id="btn-arrange-apply" class="btn btn-primary btn-block" type="button">Apply Placement</button>
+
+        <div class="arrange-quick-actions">
+          <button id="btn-arr-edit" class="btn btn-secondary btn-sm" type="button">Edit / Filter</button>
+          <button id="btn-arr-retake" class="btn btn-secondary btn-sm" type="button">Retake Photo</button>
+          <button id="btn-arr-swap-mode" class="btn btn-secondary btn-sm" type="button">Tap to Swap</button>
+          <button id="btn-arr-delete" class="btn btn-danger-ghost btn-sm" type="button">Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PAGE EDITOR MODAL -->
+  <div id="modal-editor" class="modal fullscreen-modal light-modal hidden" role="dialog" aria-modal="true" aria-label="Edit page">
+    <div class="topbar">
+      <button id="btn-editor-close" class="icon-btn" type="button" aria-label="Cancel">
+        <svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+      <h2 id="editor-title" class="topbar-heading">Edit Page</h2>
+      <button id="btn-editor-save" class="btn btn-primary btn-sm" type="button">Save</button>
+    </div>
+    <div class="editor-stage">
+      <canvas id="editor-canvas" class="editor-canvas"></canvas>
+    </div>
+    <div class="editor-controls">
+      <div class="filter-strip" id="editor-filter-strip">
+        <button class="filter-chip active" data-filter="original" type="button">Original</button>
+        <button class="filter-chip" data-filter="magic" type="button">Magic Color</button>
+        <button class="filter-chip" data-filter="bw" type="button">B&amp;W Scan</button>
+        <button class="filter-chip" data-filter="gray" type="button">Grayscale</button>
+      </div>
+      <div class="editor-crop-box">
+        <div class="crop-header">
+          <span>Trim Margins</span>
+          <button id="btn-crop-reset" class="btn btn-text btn-sm" type="button">Reset</button>
+        </div>
+        <div class="crop-sliders">
+          <label>Top <input id="crop-top" type="range" min="0" max="25" value="0"></label>
+          <label>Bottom <input id="crop-bottom" type="range" min="0" max="25" value="0"></label>
+          <label>Left <input id="crop-left" type="range" min="0" max="25" value="0"></label>
+          <label>Right <input id="crop-right" type="range" min="0" max="25" value="0"></label>
+        </div>
+      </div>
+      <div class="editor-action-row">
+        <button id="btn-editor-rot-l" class="btn btn-secondary btn-sm" type="button">Rotate Left</button>
+        <button id="btn-editor-rot-r" class="btn btn-secondary btn-sm" type="button">Rotate Right</button>
+        <button id="btn-editor-retake" class="btn btn-secondary btn-sm" type="button">Retake</button>
+      </div>
+      <input id="input-page-note" class="text-input" type="text" maxlength="60" placeholder="Optional page label (e.g., Chapter 1 Cover)">
+    </div>
+  </div>
+
+  <!-- INTERACTIVE READER PREVIEW MODAL -->
+  <div id="modal-reader" class="modal fullscreen-modal dark-modal hidden" role="dialog" aria-modal="true" aria-label="Document Preview Reader">
+    <div class="camera-topbar">
+      <button id="btn-reader-close" class="cam-icon-btn" type="button" aria-label="Close preview">
+        <svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+      <div id="reader-label" class="cam-slot-pill">Spread 1 of 1</div>
+      <button id="btn-reader-export" class="btn btn-primary btn-sm" type="button">Export</button>
+    </div>
+    <div id="reader-stage" class="reader-stage"></div>
+    <div class="reader-nav">
+      <button id="btn-reader-prev" class="btn btn-cam-ghost" type="button">Previous</button>
+      <button id="btn-reader-next" class="btn btn-cam-ghost" type="button">Next</button>
+    </div>
+  </div>
+
+  <!-- EXPORT PDF SHEET -->
+  <div id="modal-export" class="modal sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Export PDF">
+    <div class="sheet">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h2>Export as PDF</h2>
+        <button id="btn-export-close" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <label class="field-label">PDF Layout</label>
+        <div class="export-layout-grid">
+          <button type="button" class="choice-card active" data-layout="single" id="exp-layout-single">
+            <span class="mini-single"></span>
+            <strong>Single Pages</strong>
+            <small>1 page per sheet</small>
+          </button>
+          <button type="button" class="choice-card" data-layout="spread" id="exp-layout-spread">
+            <span class="mini-spread lg"><span class="ms-l fill"></span><span class="ms-r fill"></span></span>
+            <strong>Book Spreads</strong>
+            <small>Left + Right facing</small>
+          </button>
+        </div>
+
+        <div class="slot-form-row">
+          <div>
+            <label class="field-label" for="sel-exp-size">Paper Size</label>
+            <select id="sel-exp-size" class="select-input">
+              <option value="a4">A4</option>
+              <option value="letter">US Letter</option>
+              <option value="fit">Fit to Image</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="sel-exp-quality">Quality</label>
+            <select id="sel-exp-quality" class="select-input">
+              <option value="0.86">High (Crisp)</option>
+              <option value="0.72" selected>Balanced</option>
+              <option value="0.54">Compact</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="checkbox-list">
+          <label class="checkbox-row">
+            <input id="chk-exp-numbers" type="checkbox" checked>
+            <span>Stamp page numbers on outer corners</span>
+          </label>
+          <label class="checkbox-row">
+            <input id="chk-exp-blanks" type="checkbox" checked>
+            <span>Preserve intentional blank pages</span>
+          </label>
+        </div>
+
+        <p id="export-status" class="export-status hidden" role="status"></p>
+
+        <div class="export-actions">
+          <button id="btn-export-share" class="btn btn-secondary hidden" type="button">Share PDF</button>
+          <button id="btn-export-download" class="btn btn-primary btn-block" type="button">Download PDF</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- SCRIPTS -->
+  <script src="/js/book-model.js"></script>
+  <script src="/js/storage.js"></script>
+  <script src="/js/image-processor.js"></script>
+  <script src="/js/pdf-export.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>

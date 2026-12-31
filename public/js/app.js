@@ -1,0 +1,1445 @@
+/**
+ * FolioScan Main Application Controller
+ * Connects Library, Single Pages mode, Book Spread mode (Left/Right system),
+ * Live Camera Capture + Retake, Page Editor, Interactive Reader, and PDF Export.
+ */
+(function () {
+  'use strict';
+
+  const BM = window.BookModel;
+  const Store = window.FolioStorage;
+  const Img = window.ImageProcessor;
+  const Pdf = window.PdfExport;
+
+  const state = {
+    docs: [],
+    activeDoc: null,
+    // Camera
+    stream: null,
+    facingMode: 'environment',
+    torchOn: false,
+    camTargetSlot: null, // explicit slot index in Book Mode, or null for next open slot
+    camSessionCount: 0,
+    pendingShotRaw: null,
+    pendingShotFilter: 'magic',
+    pendingShotRotation: 0,
+    // Retake / Upload slot target
+    pendingImportSlot: null,
+    retakePageId: null,
+    // Arrange modal
+    arrangePageId: null,
+    arrangeTab: 'relative',
+    arrangeSide: 'left',
+    // Tap-to-swap mode
+    swapSourceId: null,
+    // Editor modal
+    editorPageId: null,
+    editorFilter: 'original',
+    editorRotation: 0,
+    editorCrop: { top: 0, bottom: 0, left: 0, right: 0 },
+    // Reader modal
+    readerIndex: 0,
+    readerTouchX: null,
+    // Export
+    exportLayout: 'single',
+    lastPdfBlob: null,
+    lastPdfName: 'document.pdf',
+    // PWA install prompt
+    deferredInstall: null
+  };
+
+  // Shorthand DOM helper
+  const $ = (id) => document.getElementById(id);
+
+  const toastEl = $('toast');
+  let toastTimer = null;
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.add('hidden'), 2600);
+  }
+
+  function makeId(prefix = 'id') {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function formatRelative(ts) {
+    const diff = Date.now() - (ts || Date.now());
+    const min = Math.floor(diff / 60000);
+    if (min < 1) return 'Just now';
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h ago`;
+    const days = Math.floor(hr / 24);
+    if (days === 1) return 'Yesterday';
+    if (days < 30) return `${days}d ago`;
+    return new Date(ts).toLocaleDateString();
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function safeFileName(title) {
+    return (title || 'FolioScan-Document')
+      .trim()
+      .replace(/[^a-zA-Z0-9\-_ ]+/g, '')
+      .replace(/\s+/g, '-')
+      .slice(0, 60) || 'FolioScan-Document';
+  }
+
+  /* ----------------------------------------------------------------
+     SVG Icon snippets
+     ---------------------------------------------------------------- */
+  const ICONS = {
+    plus: '<svg viewBox="0 0 24 24" class="icon"><path d="M12 5v14M5 12h14"/></svg>',
+    swap: '<svg viewBox="0 0 24 24" class="icon"><path d="M7 10h14l-4-4M17 14H3l4 4"/></svg>',
+    up: '<svg viewBox="0 0 24 24" class="icon"><path d="m18 15-6-6-6 6"/></svg>',
+    down: '<svg viewBox="0 0 24 24" class="icon"><path d="m6 9 6 6 6-6"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" class="icon"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
+    arrange: '<svg viewBox="0 0 24 24" class="icon"><path d="M2 6h8v12H2zM14 6h8v12h-8z"/></svg>'
+  };
+
+  /* ----------------------------------------------------------------
+     View Switching & Persistence
+     ---------------------------------------------------------------- */
+  function showView(viewId) {
+    document.querySelectorAll('.view').forEach((v) => v.classList.remove('view-active'));
+    $(viewId).classList.add('view-active');
+  }
+
+  async function persistActiveDoc() {
+    if (!state.activeDoc) return;
+    await Store.saveDoc(state.activeDoc);
+    const idx = state.docs.findIndex((d) => d.id === state.activeDoc.id);
+    if (idx >= 0) state.docs[idx] = state.activeDoc;
+    else state.docs.unshift(state.activeDoc);
+  }
+
+  /* ----------------------------------------------------------------
+     Library View
+     ---------------------------------------------------------------- */
+  async function loadLibrary() {
+    try {
+      state.docs = await Store.listDocs();
+    } catch (err) {
+      console.error(err);
+      state.docs = [];
+    }
+    renderLibrary();
+  }
+
+  function renderLibrary() {
+    const listEl = $('doc-list');
+    const emptyEl = $('doc-empty');
+    listEl.innerHTML = '';
+
+    if (!state.docs.length) {
+      emptyEl.classList.remove('hidden');
+      return;
+    }
+    emptyEl.classList.add('hidden');
+
+    state.docs.forEach((doc) => {
+      const actualPages = (doc.pages || []).filter(Boolean);
+      const card = document.createElement('article');
+      card.className = 'doc-card';
+      card.setAttribute('tabindex', '0');
+
+      const badge = doc.mode === 'book'
+        ? '<span class="doc-card-badge is-book">Book</span>'
+        : '<span class="doc-card-badge">Single</span>';
+
+      let thumbHtml = '';
+      if (doc.mode === 'book') {
+        const spreads = BM.buildSpreads(doc.pages || [], doc.coverOnRight);
+        const firstFilled = spreads.find((s) => (s.left && s.left.displayDataUrl) || (s.right && s.right.displayDataUrl));
+        if (firstFilled) {
+          const leftHtml = firstFilled.left && firstFilled.left.displayDataUrl
+            ? `<img src="${firstFilled.left.displayDataUrl}" alt="">`
+            : '<div class="thumb-blank"></div>';
+          const rightHtml = firstFilled.right && firstFilled.right.displayDataUrl
+            ? `<img src="${firstFilled.right.displayDataUrl}" alt="">`
+            : '<div class="thumb-blank"></div>';
+          thumbHtml = `<div class="doc-thumb-spread">${leftHtml}${rightHtml}</div>`;
+        } else {
+          thumbHtml = '<div class="page-blank-face">Empty Book</div>';
+        }
+      } else {
+        const firstImg = actualPages.find((p) => p.displayDataUrl);
+        thumbHtml = firstImg
+          ? `<img src="${firstImg.displayDataUrl}" alt="">`
+          : '<div class="page-blank-face">Empty Scan</div>';
+      }
+
+      const countText = `${actualPages.length} ${actualPages.length === 1 ? 'page' : 'pages'}`;
+
+      card.innerHTML = `
+        <div class="doc-card-thumb">
+          ${badge}
+          ${thumbHtml}
+        </div>
+        <div class="doc-card-body">
+          <div class="doc-card-row">
+            <span class="doc-card-title">${escapeHtml(doc.title || 'Untitled Scan')}</span>
+            <button class="doc-card-del" type="button" aria-label="Delete ${escapeHtml(doc.title)}">${ICONS.trash}</button>
+          </div>
+          <span class="doc-card-meta">${countText} · ${formatRelative(doc.updatedAt)}</span>
+        </div>
+      `;
+
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('.doc-card-del')) return;
+        openDocument(doc.id);
+      });
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openDocument(doc.id);
+        }
+      });
+      card.querySelector('.doc-card-del').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        await Store.deleteDoc(doc.id);
+        state.docs = state.docs.filter((d) => d.id !== doc.id);
+        renderLibrary();
+        toast('Scan deleted');
+      });
+
+      listEl.appendChild(card);
+    });
+  }
+
+  async function createNewDoc(mode) {
+    const isBook = mode === 'book';
+    const doc = {
+      id: makeId('doc'),
+      title: isBook ? 'New Book Scan' : 'New Document Scan',
+      mode,
+      coverOnRight: isBook,
+      pages: isBook ? [null] : [],
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    await Store.saveDoc(doc);
+    state.docs.unshift(doc);
+    openDocument(doc.id);
+  }
+
+  async function loadSampleBook() {
+    toast('Loading sample book…');
+    try {
+      const [coverUrl, leftUrl, rightUrl] = await Promise.all([
+        Img.urlToDataUrl('/assets/sample-cover.jpg', 1200, 0.85),
+        Img.urlToDataUrl('/assets/sample-left.jpg', 1200, 0.85),
+        Img.urlToDataUrl('/assets/sample-right.jpg', 1200, 0.85)
+      ]);
+      const now = Date.now();
+      const doc = {
+        id: makeId('doc'),
+        title: 'Field Guide (Sample Book)',
+        mode: 'book',
+        coverOnRight: true,
+        pages: [
+          null, // Spread 1 Left (front cover verso spacer)
+          {
+            id: makeId('pg'),
+            type: 'image',
+            note: 'Front Cover',
+            filter: 'original',
+            rotation: 0,
+            crop: { top: 0, bottom: 0, left: 0, right: 0 },
+            rawDataUrl: coverUrl,
+            displayDataUrl: coverUrl,
+            createdAt: now
+          },
+          {
+            id: makeId('pg'),
+            type: 'image',
+            note: 'Ch. 1 Field Notes',
+            filter: 'original',
+            rotation: 0,
+            crop: { top: 0, bottom: 0, left: 0, right: 0 },
+            rawDataUrl: leftUrl,
+            displayDataUrl: leftUrl,
+            createdAt: now + 1
+          },
+          {
+            id: makeId('pg'),
+            type: 'image',
+            note: 'Ch. 4 Navigation',
+            filter: 'original',
+            rotation: 0,
+            crop: { top: 0, bottom: 0, left: 0, right: 0 },
+            rawDataUrl: rightUrl,
+            displayDataUrl: rightUrl,
+            createdAt: now + 2
+          }
+        ],
+        createdAt: now,
+        updatedAt: now
+      };
+      await Store.saveDoc(doc);
+      state.docs.unshift(doc);
+      openDocument(doc.id);
+      toast('Sample book ready — try Arrange or Swap!');
+    } catch (err) {
+      console.error(err);
+      toast('Could not load sample images');
+    }
+  }
+
+  /* ----------------------------------------------------------------
+     Workspace Rendering
+     ---------------------------------------------------------------- */
+  async function openDocument(docId) {
+    const doc = state.docs.find((d) => d.id === docId) || (await Store.getDoc(docId));
+    if (!doc) return;
+    state.activeDoc = doc;
+    state.swapSourceId = null;
+    $('input-doc-title').value = doc.title || '';
+    showView('view-workspace');
+    renderWorkspace();
+  }
+
+  function renderWorkspace() {
+    const doc = state.activeDoc;
+    if (!doc) return;
+
+    const actualPages = (doc.pages || []).filter(Boolean);
+    const isBook = doc.mode === 'book';
+    const spreadsCount = isBook ? BM.buildSpreads(doc.pages || [], doc.coverOnRight).length : 0;
+
+    $('workspace-meta').textContent = isBook
+      ? `${actualPages.length} ${actualPages.length === 1 ? 'page' : 'pages'} · ${spreadsCount} ${spreadsCount === 1 ? 'spread' : 'spreads'}`
+      : `${actualPages.length} ${actualPages.length === 1 ? 'page' : 'pages'}`;
+
+    $('tab-single').classList.toggle('active', !isBook);
+    $('tab-single').setAttribute('aria-selected', String(!isBook));
+    $('tab-book').classList.toggle('active', isBook);
+    $('tab-book').setAttribute('aria-selected', String(isBook));
+
+    $('cover-toggle-wrap').classList.toggle('hidden', !isBook);
+    $('chk-cover-right').checked = Boolean(doc.coverOnRight);
+
+    // Swap banner
+    const swapBanner = $('swap-banner');
+    if (state.swapSourceId) {
+      const pMap = BM.getPageNumberMap(doc.pages || []);
+      const srcNum = pMap.get(state.swapSourceId);
+      $('swap-banner-text').textContent = `Tap another page to swap with Page ${srcNum || '?'}`;
+      swapBanner.classList.remove('hidden');
+    } else {
+      swapBanner.classList.add('hidden');
+    }
+
+    const singleEl = $('single-list');
+    const bookEl = $('book-spreads');
+    const emptyEl = $('workspace-empty');
+
+    if (isBook) {
+      singleEl.classList.add('hidden');
+      bookEl.classList.remove('hidden');
+      renderBookSpreads(doc, bookEl);
+      emptyEl.classList.toggle('hidden', actualPages.length > 0);
+      $('ws-empty-title').textContent = 'Ready for your Book Spread';
+      $('ws-empty-desc').textContent = 'Tap an empty Left or Right page slot above, or tap Scan Page below to start building.';
+    } else {
+      bookEl.classList.add('hidden');
+      singleEl.classList.remove('hidden');
+      renderSingleStack(doc, singleEl);
+      emptyEl.classList.toggle('hidden', actualPages.length > 0);
+      $('ws-empty-title').textContent = 'Ready for Page 1';
+      $('ws-empty-desc').textContent = 'Tap Scan Page below to capture one page after another, or pick photos from Gallery.';
+    }
+  }
+
+  function renderSingleStack(doc, container) {
+    container.innerHTML = '';
+    const pages = BM.compactPagesOnly(doc.pages || []);
+    pages.forEach((page, idx) => {
+      const isSwapSrc = state.swapSourceId === page.id;
+      const isSwapTgt = state.swapSourceId && !isSwapSrc;
+
+      const card = document.createElement('article');
+      card.className = 'page-card' + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
+
+      const mediaHtml = page.type === 'blank'
+        ? '<div class="page-blank-face">Blank Page</div>'
+        : `<img src="${page.displayDataUrl}" alt="Page ${idx + 1}">`;
+
+      card.innerHTML = `
+        <div class="page-card-media">
+          <span class="page-num-pill">P.${idx + 1}</span>
+          ${mediaHtml}
+        </div>
+        <div class="page-card-footer">
+          <span class="page-card-note">${escapeHtml(page.note || `Page ${idx + 1}`)}</span>
+          <div class="mini-btn-row">
+            <button class="mini-btn btn-up" type="button" aria-label="Move up" ${idx === 0 ? 'disabled' : ''}>${ICONS.up}</button>
+            <button class="mini-btn btn-dn" type="button" aria-label="Move down" ${idx === pages.length - 1 ? 'disabled' : ''}>${ICONS.down}</button>
+            <button class="mini-btn accent btn-arr" type="button">Arrange</button>
+          </div>
+        </div>
+      `;
+
+      card.querySelector('.page-card-media').addEventListener('click', () => onPageTap(page.id));
+      card.querySelector('.btn-up').addEventListener('click', async () => {
+        doc.pages = BM.moveSinglePage(doc.pages, page.id, -1);
+        await persistActiveDoc();
+        renderWorkspace();
+      });
+      card.querySelector('.btn-dn').addEventListener('click', async () => {
+        doc.pages = BM.moveSinglePage(doc.pages, page.id, 1);
+        await persistActiveDoc();
+        renderWorkspace();
+      });
+      card.querySelector('.btn-arr').addEventListener('click', () => openArrangeModal(page.id));
+
+      container.appendChild(card);
+    });
+  }
+
+  function renderBookSpreads(doc, container) {
+    container.innerHTML = '';
+    const spreads = BM.buildSpreads(doc.pages || [], doc.coverOnRight);
+    const pMap = BM.getPageNumberMap(doc.pages || []);
+
+    spreads.forEach((sp) => {
+      const block = document.createElement('section');
+      block.className = 'spread-block';
+
+      const canSwap = !sp.isCoverSpacer && (sp.left || sp.right);
+      const headerLabel = sp.isCoverSpacer
+        ? `Spread ${sp.spreadNumber} · Cover`
+        : `Spread ${sp.spreadNumber}`;
+
+      block.innerHTML = `
+        <div class="spread-header">
+          <span class="spread-title">${headerLabel}</span>
+          ${canSwap ? `<button class="spread-swap-btn" type="button">${ICONS.swap} Swap L ↔ R</button>` : ''}
+        </div>
+        <div class="open-book"></div>
+      `;
+
+      if (canSwap) {
+        block.querySelector('.spread-swap-btn').addEventListener('click', async () => {
+          doc.pages = BM.swapSlots(doc.pages, sp.leftIndex, sp.rightIndex);
+          await persistActiveDoc();
+          renderWorkspace();
+          toast(`Swapped Left ↔ Right on Spread ${sp.spreadNumber}`);
+        });
+      }
+
+      const bookEl = block.querySelector('.open-book');
+      bookEl.appendChild(createBookSlotEl(doc, sp.left, sp.leftIndex, 'left', sp.isCoverSpacer, pMap));
+
+      const spine = document.createElement('div');
+      spine.className = 'book-spine';
+      spine.setAttribute('aria-hidden', 'true');
+      bookEl.appendChild(spine);
+
+      bookEl.appendChild(createBookSlotEl(doc, sp.right, sp.rightIndex, 'right', false, pMap));
+      container.appendChild(block);
+    });
+
+    // Add quick "+ New Spread" button at the end of Book Mode
+    const addSpreadBtn = document.createElement('button');
+    addSpreadBtn.className = 'btn btn-secondary btn-block';
+    addSpreadBtn.type = 'button';
+    addSpreadBtn.innerHTML = `${ICONS.plus} Add Next Spread (Left &amp; Right)`;
+    addSpreadBtn.addEventListener('click', async () => {
+      const nextSlot = spreads.length * 2;
+      openCamera(nextSlot);
+    });
+    container.appendChild(addSpreadBtn);
+  }
+
+  function createBookSlotEl(doc, page, slotIndex, side, isCoverSpacer, pMap) {
+    const el = document.createElement('div');
+    if (isCoverSpacer) {
+      el.className = `book-slot ${side} cover-spacer`;
+      el.innerHTML = '<span>Inside Front Cover</span>';
+      return el;
+    }
+
+    const sideLabel = side === 'left' ? 'LEFT' : 'RIGHT';
+    const isSwapSrc = page && state.swapSourceId === page.id;
+    const isSwapTgt = state.swapSourceId && !isSwapSrc;
+
+    el.className = `book-slot ${side}` + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
+
+    if (!page) {
+      const spMeta = BM.getSpreadMeta(slotIndex);
+      el.innerHTML = `
+        <button class="slot-empty" type="button">
+          ${ICONS.plus}
+          <strong>${sideLabel} Page</strong>
+          <small>Spread ${spMeta.spreadNumber}</small>
+        </button>
+      `;
+      el.querySelector('.slot-empty').addEventListener('click', async () => {
+        if (state.swapSourceId) {
+          // Move swapped page directly into this empty slot!
+          const srcIdx = doc.pages.findIndex((p) => p && p.id === state.swapSourceId);
+          if (srcIdx >= 0) {
+            doc.pages = BM.swapSlots(doc.pages, srcIdx, slotIndex);
+            state.swapSourceId = null;
+            await persistActiveDoc();
+            renderWorkspace();
+            toast(`Moved to Spread ${spMeta.spreadNumber} · ${sideLabel}`);
+          }
+          return;
+        }
+        openCamera(slotIndex);
+      });
+      return el;
+    }
+
+    const pNum = pMap.get(page.id);
+    const mediaHtml = page.type === 'blank'
+      ? '<div class="page-blank-face">Blank Page</div>'
+      : `<img src="${page.displayDataUrl}" alt="Page ${pNum} (${sideLabel})">`;
+
+    el.innerHTML = `
+      <div class="slot-media">
+        <span class="slot-side-badge">${sideLabel} · P.${pNum}</span>
+        ${mediaHtml}
+      </div>
+      <div class="slot-footer">
+        <span class="slot-page-caption">${escapeHtml(page.note || `Page ${pNum}`)}</span>
+        <button class="mini-btn accent btn-arr" type="button">Arrange</button>
+      </div>
+    `;
+
+    el.querySelector('.slot-media').addEventListener('click', () => onPageTap(page.id));
+    el.querySelector('.btn-arr').addEventListener('click', () => openArrangeModal(page.id));
+    return el;
+  }
+
+  async function onPageTap(pageId) {
+    const doc = state.activeDoc;
+    if (!doc) return;
+    if (state.swapSourceId) {
+      if (state.swapSourceId === pageId) {
+        state.swapSourceId = null;
+        renderWorkspace();
+        return;
+      }
+      doc.pages = BM.swapById(doc.pages, state.swapSourceId, pageId);
+      state.swapSourceId = null;
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('Pages swapped');
+      return;
+    }
+    openArrangeModal(pageId);
+  }
+
+  /* ----------------------------------------------------------------
+     Mode Toggle & Cover Option
+     ---------------------------------------------------------------- */
+  async function switchMode(newMode) {
+    const doc = state.activeDoc;
+    if (!doc || doc.mode === newMode) return;
+    doc.mode = newMode;
+    state.swapSourceId = null;
+    if (newMode === 'book') {
+      doc.pages = BM.normalizeSlots(doc.pages, doc.coverOnRight);
+      if (doc.coverOnRight && doc.pages.length === 0) doc.pages = [null];
+    } else {
+      doc.pages = BM.compactPagesOnly(doc.pages);
+    }
+    await persistActiveDoc();
+    renderWorkspace();
+    toast(newMode === 'book' ? 'Switched to Book Spreads' : 'Switched to Single Pages');
+  }
+
+  /* ----------------------------------------------------------------
+     Live Camera Scanner + Sequential Retake / Keep & Next
+     ---------------------------------------------------------------- */
+  function updateCameraSlotUI() {
+    const doc = state.activeDoc;
+    if (!doc) return;
+    const isBook = doc.mode === 'book';
+    const indicator = $('cam-slot-indicator');
+    const sideLabel = $('frame-side-label');
+    const bookBar = $('cam-book-bar');
+
+    if (isBook) {
+      const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, state.camTargetSlot);
+      const sideText = meta.side === 'left' ? 'LEFT' : 'RIGHT';
+      indicator.textContent = `Spread ${meta.spreadNumber} · ${sideText} Page`;
+      sideLabel.textContent = `${sideText} PAGE`;
+      sideLabel.classList.remove('hidden');
+      bookBar.classList.remove('hidden');
+      $('btn-cam-side-left').classList.toggle('active', meta.side === 'left');
+      $('btn-cam-side-right').classList.toggle('active', meta.side === 'right');
+    } else {
+      const count = BM.compactPagesOnly(doc.pages || []).length;
+      indicator.textContent = state.retakePageId
+        ? 'Retaking Page'
+        : `Single · Page ${count + 1}`;
+      sideLabel.classList.add('hidden');
+      bookBar.classList.add('hidden');
+    }
+    $('cam-count-badge').textContent = String(state.camSessionCount);
+  }
+
+  async function startCameraStream() {
+    stopCameraStream();
+    const video = $('camera-video');
+    const fallback = $('camera-fallback');
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      fallback.classList.remove('hidden');
+      $('camera-fallback-msg').textContent = 'Live camera stream is not supported here. Use your phone camera button or pick a photo.';
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: state.facingMode },
+          width: { ideal: 1920 },
+          height: { ideal: 1440 }
+        },
+        audio: false
+      });
+      state.stream = stream;
+      video.srcObject = stream;
+      await video.play();
+      fallback.classList.add('hidden');
+
+      // Show torch toggle if hardware supports it
+      const track = stream.getVideoTracks()[0];
+      const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+      $('btn-cam-torch').classList.toggle('hidden', !caps.torch);
+
+      // Show camera flip if multiple video inputs exist
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      const cams = devs.filter((d) => d.kind === 'videoinput');
+      $('btn-cam-flip').classList.toggle('hidden', cams.length < 2);
+    } catch (err) {
+      console.warn('Camera fallback:', err);
+      fallback.classList.remove('hidden');
+      $('camera-fallback-msg').textContent = 'Camera permission denied or unavailable. Use your phone camera button or choose from Gallery.';
+    }
+  }
+
+  function stopCameraStream() {
+    if (state.stream) {
+      state.stream.getTracks().forEach((t) => t.stop());
+      state.stream = null;
+    }
+    state.torchOn = false;
+    $('camera-video').srcObject = null;
+  }
+
+  function openCamera(targetSlot = null, retakePageId = null) {
+    state.camTargetSlot = targetSlot;
+    state.retakePageId = retakePageId;
+    state.camSessionCount = 0;
+    state.pendingShotRaw = null;
+    state.pendingShotFilter = 'magic';
+    state.pendingShotRotation = 0;
+
+    $('cam-review').classList.add('hidden');
+    $('cam-controls').classList.remove('hidden');
+    $('camera-preview-canvas').classList.add('hidden');
+    $('camera-video').classList.remove('hidden');
+    $('camera-frame-guide').classList.remove('hidden');
+
+    $('modal-camera').classList.remove('hidden');
+    updateCameraSlotUI();
+    startCameraStream();
+  }
+
+  function closeCamera() {
+    stopCameraStream();
+    $('modal-camera').classList.add('hidden');
+    state.retakePageId = null;
+    state.pendingShotRaw = null;
+    renderWorkspace();
+  }
+
+  async function showShotReview(rawDataUrl) {
+    state.pendingShotRaw = rawDataUrl;
+    state.pendingShotRotation = 0;
+    state.pendingShotFilter = 'magic';
+
+    document.querySelectorAll('#cam-filter-strip .filter-chip[data-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.filter === state.pendingShotFilter);
+    });
+
+    $('camera-video').classList.add('hidden');
+    $('camera-frame-guide').classList.add('hidden');
+    $('camera-fallback').classList.add('hidden');
+    $('camera-preview-canvas').classList.remove('hidden');
+    $('cam-controls').classList.add('hidden');
+    $('cam-review').classList.remove('hidden');
+
+    await renderShotPreview();
+  }
+
+  async function renderShotPreview() {
+    if (!state.pendingShotRaw) return;
+    await Img.renderToCanvas($('camera-preview-canvas'), state.pendingShotRaw, {
+      filter: state.pendingShotFilter,
+      rotation: state.pendingShotRotation,
+      maxDim: 1280
+    });
+  }
+
+  function returnToLiveCamera() {
+    state.pendingShotRaw = null;
+    $('camera-preview-canvas').classList.add('hidden');
+    $('cam-review').classList.add('hidden');
+    $('camera-video').classList.remove('hidden');
+    $('camera-frame-guide').classList.remove('hidden');
+    $('cam-controls').classList.remove('hidden');
+    if (!state.stream) startCameraStream();
+    updateCameraSlotUI();
+  }
+
+  async function commitPendingShot(keepGoing) {
+    if (!state.pendingShotRaw || !state.activeDoc) return;
+    const doc = state.activeDoc;
+    const displayDataUrl = await Img.processPage(state.pendingShotRaw, {
+      filter: state.pendingShotFilter,
+      rotation: state.pendingShotRotation,
+      maxDim: 1600
+    }, 0.85);
+
+    if (state.retakePageId) {
+      const target = (doc.pages || []).find((p) => p && p.id === state.retakePageId);
+      if (target) {
+        target.type = 'image';
+        target.rawDataUrl = state.pendingShotRaw;
+        target.displayDataUrl = displayDataUrl;
+        target.filter = state.pendingShotFilter;
+        target.rotation = state.pendingShotRotation;
+        target.crop = { top: 0, bottom: 0, left: 0, right: 0 };
+      }
+      await persistActiveDoc();
+      state.retakePageId = null;
+      toast('Page updated');
+      closeCamera();
+      return;
+    }
+
+    const newPage = {
+      id: makeId('pg'),
+      type: 'image',
+      note: '',
+      filter: state.pendingShotFilter,
+      rotation: state.pendingShotRotation,
+      crop: { top: 0, bottom: 0, left: 0, right: 0 },
+      rawDataUrl: state.pendingShotRaw,
+      displayDataUrl,
+      createdAt: Date.now()
+    };
+
+    if (doc.mode === 'book') {
+      const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, state.camTargetSlot);
+      doc.pages = BM.insertAtSlot(doc.pages, newPage, meta.slotIndex, doc.coverOnRight);
+      state.camTargetSlot = meta.slotIndex + 1; // Auto-advance Left -> Right -> Next Spread Left!
+      toast(`Saved to Spread ${meta.spreadNumber} · ${meta.side.toUpperCase()}`);
+    } else {
+      doc.pages = BM.insertAtSlot(doc.pages, newPage, null, false);
+      toast(`Added Page ${BM.compactPagesOnly(doc.pages).length}`);
+    }
+
+    state.camSessionCount += 1;
+    await persistActiveDoc();
+
+    if (keepGoing) {
+      returnToLiveCamera();
+    } else {
+      closeCamera();
+    }
+  }
+
+  /* ----------------------------------------------------------------
+     Gallery & Native Camera Import
+     ---------------------------------------------------------------- */
+  async function handleImportedFiles(files, targetSlot = null, retakeId = null) {
+    const doc = state.activeDoc;
+    if (!doc || !files || !files.length) return;
+    const arr = Array.from(files);
+
+    if (retakeId) {
+      const raw = await Img.fileToDataUrl(arr[0], 1800, 0.88);
+      if (!$('modal-camera').classList.contains('hidden')) {
+        await showShotReview(raw);
+      } else {
+        const page = (doc.pages || []).find((p) => p && p.id === retakeId);
+        if (page) {
+          page.type = 'image';
+          page.rawDataUrl = raw;
+          page.displayDataUrl = await Img.processPage(raw, { filter: 'magic', maxDim: 1600 }, 0.85);
+          page.filter = 'magic';
+          page.rotation = 0;
+          page.crop = { top: 0, bottom: 0, left: 0, right: 0 };
+          await persistActiveDoc();
+          renderWorkspace();
+          toast('Photo replaced');
+        }
+      }
+      state.retakePageId = null;
+      return;
+    }
+
+    // If camera modal is open and single photo chosen, show review step
+    if (!$('modal-camera').classList.contains('hidden') && arr.length === 1) {
+      const raw = await Img.fileToDataUrl(arr[0], 1800, 0.88);
+      await showShotReview(raw);
+      return;
+    }
+
+    toast(`Adding ${arr.length} ${arr.length === 1 ? 'photo' : 'photos'}…`);
+    let slotCursor = targetSlot;
+    for (const file of arr) {
+      const raw = await Img.fileToDataUrl(file, 1800, 0.88);
+      const displayDataUrl = await Img.processPage(raw, { filter: 'magic', maxDim: 1600 }, 0.85);
+      const newPage = {
+        id: makeId('pg'),
+        type: 'image',
+        note: '',
+        filter: 'magic',
+        rotation: 0,
+        crop: { top: 0, bottom: 0, left: 0, right: 0 },
+        rawDataUrl: raw,
+        displayDataUrl,
+        createdAt: Date.now()
+      };
+      if (doc.mode === 'book') {
+        const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, slotCursor);
+        doc.pages = BM.insertAtSlot(doc.pages, newPage, meta.slotIndex, doc.coverOnRight);
+        slotCursor = meta.slotIndex + 1;
+      } else {
+        doc.pages = BM.insertAtSlot(doc.pages, newPage, null, false);
+      }
+    }
+    state.pendingImportSlot = null;
+    await persistActiveDoc();
+    renderWorkspace();
+    toast(`Added ${arr.length} ${arr.length === 1 ? 'page' : 'pages'}`);
+  }
+
+  /* ----------------------------------------------------------------
+     Arrange / Placement Sheet (Core Left / Right Feature)
+     ---------------------------------------------------------------- */
+  function openArrangeModal(pageId) {
+    const doc = state.activeDoc;
+    if (!doc) return;
+    const idx = (doc.pages || []).findIndex((p) => p && p.id === pageId);
+    if (idx < 0) return;
+
+    const page = doc.pages[idx];
+    const pMap = BM.getPageNumberMap(doc.pages);
+    const pNum = pMap.get(pageId);
+    const meta = BM.getSpreadMeta(idx);
+
+    state.arrangePageId = pageId;
+    state.arrangeTab = 'relative';
+    state.arrangeSide = 'left';
+
+    $('arrange-title').textContent = `Arrange Page ${pNum}`;
+    $('arrange-page-label').textContent = page.note ? `Page ${pNum} · ${page.note}` : `Page ${pNum}`;
+    $('arrange-current-pos').textContent = doc.mode === 'book'
+      ? `Currently: Spread ${meta.spreadNumber} · ${meta.side.toUpperCase()} side`
+      : `Currently: Position #${pNum}`;
+
+    const thumb = $('arrange-thumb');
+    if (page.type === 'blank' || !page.displayDataUrl) {
+      thumb.removeAttribute('src');
+      thumb.alt = 'Blank page';
+    } else {
+      thumb.src = page.displayDataUrl;
+      thumb.alt = `Page ${pNum}`;
+    }
+
+    // Fill target page dropdown (excluding self)
+    const selTarget = $('sel-arrange-target');
+    selTarget.innerHTML = '';
+    (doc.pages || []).forEach((other, oIdx) => {
+      if (!other || other.id === pageId) return;
+      const oNum = pMap.get(other.id);
+      const oMeta = BM.getSpreadMeta(oIdx);
+      const opt = document.createElement('option');
+      opt.value = other.id;
+      opt.textContent = doc.mode === 'book'
+        ? `Page ${oNum}${other.note ? ' — ' + other.note : ''} (Spread ${oMeta.spreadNumber} ${oMeta.side.toUpperCase()})`
+        : `Page ${oNum}${other.note ? ' — ' + other.note : ''}`;
+      selTarget.appendChild(opt);
+    });
+
+    // Fill exact spread dropdown
+    const spreads = BM.buildSpreads(doc.pages || [], doc.coverOnRight);
+    const selSpread = $('sel-slot-spread');
+    selSpread.innerHTML = '';
+    for (let s = 1; s <= spreads.length + 1; s++) {
+      const opt = document.createElement('option');
+      opt.value = String(s);
+      opt.textContent = s === spreads.length + 1 ? `Spread ${s} (New)` : `Spread ${s}`;
+      selSpread.appendChild(opt);
+    }
+    selSpread.value = String(meta.spreadNumber);
+    $('sel-slot-side').value = meta.side;
+
+    updateArrangeTabUI();
+    updateArrangeSideUI();
+    $('btn-arr-edit').classList.toggle('hidden', page.type === 'blank');
+    $('btn-arr-retake').classList.toggle('hidden', page.type === 'blank');
+
+    $('modal-arrange').classList.remove('hidden');
+  }
+
+  function updateArrangeTabUI() {
+    const isRel = state.arrangeTab === 'relative';
+    $('arrange-tab-relative').classList.toggle('active', isRel);
+    $('arrange-tab-slot').classList.toggle('active', !isRel);
+    $('arrange-panel-relative').classList.toggle('hidden', !isRel);
+    $('arrange-panel-slot').classList.toggle('hidden', isRel);
+  }
+
+  function updateArrangeSideUI() {
+    document.querySelectorAll('.choice-pill[data-side]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.side === state.arrangeSide);
+    });
+    updateArrangePreviewNote();
+  }
+
+  function updateArrangePreviewNote() {
+    const doc = state.activeDoc;
+    const note = $('arrange-preview-note');
+    const targetId = $('sel-arrange-target').value;
+    if (!doc || !targetId) {
+      note.textContent = 'Add at least 2 pages to arrange pages side-by-side.';
+      $('btn-arrange-apply').disabled = state.arrangeTab === 'relative';
+      return;
+    }
+    $('btn-arrange-apply').disabled = false;
+    const pMap = BM.getPageNumberMap(doc.pages);
+    const srcNum = pMap.get(state.arrangePageId);
+    const tgtNum = pMap.get(targetId);
+
+    if (state.arrangeSide === 'left') {
+      note.innerHTML = `Result: <strong>Page ${srcNum}</strong> will sit on the <strong>LEFT side</strong>, facing <strong>Page ${tgtNum}</strong> on the RIGHT.`;
+    } else if (state.arrangeSide === 'right') {
+      note.innerHTML = `Result: <strong>Page ${tgtNum}</strong> will sit on the LEFT side, with <strong>Page ${srcNum}</strong> on its <strong>RIGHT side</strong>.`;
+    } else {
+      note.innerHTML = `Result: <strong>Page ${srcNum}</strong> and <strong>Page ${tgtNum}</strong> will trade exact places.`;
+    }
+  }
+
+  async function applyArrangePlacement() {
+    const doc = state.activeDoc;
+    if (!doc || !state.arrangePageId) return;
+
+    if (state.arrangeTab === 'relative') {
+      const targetId = $('sel-arrange-target').value;
+      if (!targetId) return;
+
+      // Auto-switch to Book Mode when placing Left/Right side-by-side!
+      if (doc.mode !== 'book' && state.arrangeSide !== 'swap') {
+        doc.mode = 'book';
+        doc.coverOnRight = false;
+      }
+
+      if (doc.mode === 'book') {
+        doc.pages = BM.placeRelative(doc.pages, state.arrangePageId, targetId, state.arrangeSide, doc.coverOnRight);
+      } else {
+        doc.pages = BM.swapById(doc.pages, state.arrangePageId, targetId);
+      }
+      toast(
+        state.arrangeSide === 'swap'
+          ? 'Pages swapped'
+          : `Placed on ${state.arrangeSide.toUpperCase()} side`
+      );
+    } else {
+      const spreadNum = Number($('sel-slot-spread').value) || 1;
+      const side = $('sel-slot-side').value;
+      if (doc.mode !== 'book') doc.mode = 'book';
+      doc.pages = BM.moveToSpreadSlot(doc.pages, state.arrangePageId, spreadNum, side, doc.coverOnRight);
+      toast(`Moved to Spread ${spreadNum} · ${side.toUpperCase()}`);
+    }
+
+    $('modal-arrange').classList.add('hidden');
+    await persistActiveDoc();
+    renderWorkspace();
+  }
+
+  /* ----------------------------------------------------------------
+     Page Editor Modal (Filter, Rotate, Trim Margins, Label)
+     ---------------------------------------------------------------- */
+  async function openEditor(pageId) {
+    const doc = state.activeDoc;
+    const page = doc && (doc.pages || []).find((p) => p && p.id === pageId);
+    if (!page || page.type === 'blank') return;
+
+    state.editorPageId = pageId;
+    state.editorFilter = page.filter || 'original';
+    state.editorRotation = page.rotation || 0;
+    state.editorCrop = Object.assign({ top: 0, bottom: 0, left: 0, right: 0 }, page.crop);
+
+    $('crop-top').value = state.editorCrop.top;
+    $('crop-bottom').value = state.editorCrop.bottom;
+    $('crop-left').value = state.editorCrop.left;
+    $('crop-right').value = state.editorCrop.right;
+    $('input-page-note').value = page.note || '';
+
+    document.querySelectorAll('#editor-filter-strip .filter-chip').forEach((c) => {
+      c.classList.toggle('active', c.dataset.filter === state.editorFilter);
+    });
+
+    $('modal-editor').classList.remove('hidden');
+    await renderEditorCanvas();
+  }
+
+  async function renderEditorCanvas() {
+    const page = state.activeDoc && state.activeDoc.pages.find((p) => p && p.id === state.editorPageId);
+    if (!page) return;
+    await Img.renderToCanvas($('editor-canvas'), page.rawDataUrl, {
+      filter: state.editorFilter,
+      rotation: state.editorRotation,
+      crop: state.editorCrop,
+      maxDim: 1100
+    });
+  }
+
+  async function saveEditor() {
+    const page = state.activeDoc && state.activeDoc.pages.find((p) => p && p.id === state.editorPageId);
+    if (!page) return;
+    page.filter = state.editorFilter;
+    page.rotation = state.editorRotation;
+    page.crop = Object.assign({}, state.editorCrop);
+    page.note = $('input-page-note').value.trim();
+    page.displayDataUrl = await Img.processPage(page.rawDataUrl, {
+      filter: page.filter,
+      rotation: page.rotation,
+      crop: page.crop,
+      maxDim: 1600
+    }, 0.85);
+    await persistActiveDoc();
+    $('modal-editor').classList.add('hidden');
+    renderWorkspace();
+    toast('Page changes saved');
+  }
+
+  /* ----------------------------------------------------------------
+     Interactive Reader Preview
+     ---------------------------------------------------------------- */
+  function openReader() {
+    const doc = state.activeDoc;
+    if (!doc) return;
+    const actual = (doc.pages || []).filter(Boolean);
+    if (!actual.length) {
+      toast('Add at least one page to preview');
+      return;
+    }
+    state.readerIndex = 0;
+    $('modal-reader').classList.remove('hidden');
+    renderReader();
+  }
+
+  function renderReader() {
+    const doc = state.activeDoc;
+    const stage = $('reader-stage');
+    stage.innerHTML = '';
+
+    if (doc.mode === 'book') {
+      const spreads = BM.buildSpreads(doc.pages || [], doc.coverOnRight);
+      state.readerIndex = Math.max(0, Math.min(state.readerIndex, spreads.length - 1));
+      const sp = spreads[state.readerIndex];
+      $('reader-label').textContent = `Spread ${state.readerIndex + 1} of ${spreads.length}`;
+
+      const book = document.createElement('div');
+      book.className = 'reader-book';
+      const lHtml = sp.left && sp.left.type !== 'blank'
+        ? `<img src="${sp.left.displayDataUrl}" alt="Left page">`
+        : `<div class="reader-blank">${sp.isCoverSpacer ? 'Cover' : 'Blank'}</div>`;
+      const rHtml = sp.right && sp.right.type !== 'blank'
+        ? `<img src="${sp.right.displayDataUrl}" alt="Right page">`
+        : '<div class="reader-blank">Blank</div>';
+      book.innerHTML = `${lHtml}<div class="book-spine"></div>${rHtml}`;
+      stage.appendChild(book);
+
+      $('btn-reader-prev').disabled = state.readerIndex === 0;
+      $('btn-reader-next').disabled = state.readerIndex >= spreads.length - 1;
+    } else {
+      const pages = BM.compactPagesOnly(doc.pages || []);
+      state.readerIndex = Math.max(0, Math.min(state.readerIndex, pages.length - 1));
+      const p = pages[state.readerIndex];
+      $('reader-label').textContent = `Page ${state.readerIndex + 1} of ${pages.length}`;
+      stage.innerHTML = p.type === 'blank'
+        ? '<div class="reader-blank" style="width:240px;height:320px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:#262C31;">Blank Page</div>'
+        : `<img class="reader-single-img" src="${p.displayDataUrl}" alt="Page ${state.readerIndex + 1}">`;
+      $('btn-reader-prev').disabled = state.readerIndex === 0;
+      $('btn-reader-next').disabled = state.readerIndex >= pages.length - 1;
+    }
+  }
+
+  /* ----------------------------------------------------------------
+     PDF Export Modal
+     ---------------------------------------------------------------- */
+  function openExportModal() {
+    const doc = state.activeDoc;
+    if (!doc) return;
+    if (!(doc.pages || []).some(Boolean)) {
+      toast('Add at least one page before exporting');
+      return;
+    }
+    state.exportLayout = doc.mode === 'book' ? 'spread' : 'single';
+    state.lastPdfBlob = null;
+    updateExportLayoutUI();
+    $('export-status').classList.add('hidden');
+    $('btn-export-share').classList.toggle('hidden', !(navigator.share && navigator.canShare));
+    $('modal-export').classList.remove('hidden');
+  }
+
+  function updateExportLayoutUI() {
+    $('exp-layout-single').classList.toggle('active', state.exportLayout === 'single');
+    $('exp-layout-spread').classList.toggle('active', state.exportLayout === 'spread');
+  }
+
+  async function buildAndExportPdf(action) {
+    const doc = state.activeDoc;
+    if (!doc) return;
+    const status = $('export-status');
+    status.textContent = 'Building PDF offline on your device…';
+    status.classList.remove('hidden');
+
+    try {
+      const blob = await Pdf.generatePdf(doc, {
+        layout: state.exportLayout,
+        size: $('sel-exp-size').value,
+        quality: Number($('sel-exp-quality').value),
+        stampNumbers: $('chk-exp-numbers').checked,
+        includeBlanks: $('chk-exp-blanks').checked
+      });
+      const suffix = state.exportLayout === 'spread' ? '-book-spreads' : '';
+      const fileName = `${safeFileName(doc.title)}${suffix}.pdf`;
+      state.lastPdfBlob = blob;
+      state.lastPdfName = fileName;
+
+      if (action === 'share' && navigator.share && navigator.canShare) {
+        const file = new File([blob], fileName, { type: 'application/pdf' });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: doc.title || 'FolioScan PDF', files: [file] });
+          status.textContent = `Shared ${fileName} (${Math.round(blob.size / 1024)} KB)`;
+          return;
+        }
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      status.textContent = `Saved ${fileName} (${Math.round(blob.size / 1024)} KB)`;
+      toast('PDF exported successfully');
+    } catch (err) {
+      console.error(err);
+      status.textContent = err.message || 'Failed to build PDF.';
+    }
+  }
+
+  /* ----------------------------------------------------------------
+     Event Wiring
+     ---------------------------------------------------------------- */
+  function bindEvents() {
+    // Library
+    $('btn-new-single').addEventListener('click', () => createNewDoc('single'));
+    $('btn-new-book').addEventListener('click', () => createNewDoc('book'));
+    $('btn-load-sample').addEventListener('click', loadSampleBook);
+    $('btn-empty-sample').addEventListener('click', loadSampleBook);
+
+    // PWA Install Prompt
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      state.deferredInstall = e;
+      $('btn-install-pwa').classList.remove('hidden');
+    });
+    $('btn-install-pwa').addEventListener('click', async () => {
+      if (!state.deferredInstall) return;
+      state.deferredInstall.prompt();
+      await state.deferredInstall.userChoice;
+      state.deferredInstall = null;
+      $('btn-install-pwa').classList.add('hidden');
+    });
+
+    // Workspace header
+    $('btn-back').addEventListener('click', () => {
+      state.swapSourceId = null;
+      showView('view-library');
+      renderLibrary();
+    });
+    $('input-doc-title').addEventListener('change', async (e) => {
+      if (!state.activeDoc) return;
+      state.activeDoc.title = e.target.value.trim() || 'Untitled Scan';
+      await persistActiveDoc();
+    });
+    $('btn-reader').addEventListener('click', openReader);
+    $('btn-export-open').addEventListener('click', openExportModal);
+
+    // Mode switch & cover checkbox
+    $('tab-single').addEventListener('click', () => switchMode('single'));
+    $('tab-book').addEventListener('click', () => switchMode('book'));
+    $('chk-cover-right').addEventListener('change', async (e) => {
+      if (!state.activeDoc) return;
+      state.activeDoc.coverOnRight = e.target.checked;
+      state.activeDoc.pages = BM.toggleCoverOnRight(state.activeDoc.pages, e.target.checked);
+      await persistActiveDoc();
+      renderWorkspace();
+    });
+    $('btn-cancel-swap').addEventListener('click', () => {
+      state.swapSourceId = null;
+      renderWorkspace();
+    });
+
+    // Action dock
+    $('btn-dock-camera').addEventListener('click', () => openCamera(null, null));
+    $('btn-dock-gallery').addEventListener('click', () => {
+      state.pendingImportSlot = null;
+      state.retakePageId = null;
+      $('input-gallery').click();
+    });
+    $('btn-dock-blank').addEventListener('click', async () => {
+      if (!state.activeDoc) return;
+      const blank = BM.createBlankPage();
+      state.activeDoc.pages = BM.insertAtSlot(state.activeDoc.pages, blank, null, state.activeDoc.coverOnRight);
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('Blank page inserted');
+    });
+
+    // File inputs
+    $('input-gallery').addEventListener('change', async (e) => {
+      await handleImportedFiles(e.target.files, state.pendingImportSlot, state.retakePageId);
+      e.target.value = '';
+    });
+    $('input-native-camera').addEventListener('change', async (e) => {
+      await handleImportedFiles(e.target.files, state.camTargetSlot, state.retakePageId);
+      e.target.value = '';
+    });
+    $('input-retake-camera').addEventListener('change', async (e) => {
+      await handleImportedFiles(e.target.files, null, state.retakePageId);
+      e.target.value = '';
+    });
+
+    // Camera modal
+    $('btn-cam-close').addEventListener('click', closeCamera);
+    $('btn-cam-done').addEventListener('click', closeCamera);
+    $('btn-cam-gallery').addEventListener('click', () => {
+      state.pendingImportSlot = state.camTargetSlot;
+      $('input-gallery').click();
+    });
+    $('btn-fallback-camera').addEventListener('click', () => $('input-native-camera').click());
+    $('btn-fallback-gallery').addEventListener('click', () => {
+      state.pendingImportSlot = state.camTargetSlot;
+      $('input-gallery').click();
+    });
+    $('btn-cam-flip').addEventListener('click', () => {
+      state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+      startCameraStream();
+    });
+    $('btn-cam-torch').addEventListener('click', async () => {
+      const track = state.stream && state.stream.getVideoTracks()[0];
+      if (!track) return;
+      state.torchOn = !state.torchOn;
+      try {
+        await track.applyConstraints({ advanced: [{ torch: state.torchOn }] });
+      } catch (err) {
+        console.warn('Torch unavailable', err);
+      }
+    });
+    $('btn-cam-side-left').addEventListener('click', () => {
+      const doc = state.activeDoc;
+      if (!doc) return;
+      const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, state.camTargetSlot);
+      state.camTargetSlot = (meta.spreadNumber - 1) * 2;
+      updateCameraSlotUI();
+    });
+    $('btn-cam-side-right').addEventListener('click', () => {
+      const doc = state.activeDoc;
+      if (!doc) return;
+      const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, state.camTargetSlot);
+      state.camTargetSlot = (meta.spreadNumber - 1) * 2 + 1;
+      updateCameraSlotUI();
+    });
+    $('btn-cam-shutter').addEventListener('click', async () => {
+      if (!state.stream) {
+        $('input-native-camera').click();
+        return;
+      }
+      const raw = Img.captureVideoFrame($('camera-video'), 1800, 0.88);
+      await showShotReview(raw);
+    });
+    $('cam-filter-strip').addEventListener('click', async (e) => {
+      const chip = e.target.closest('.filter-chip[data-filter]');
+      if (!chip) return;
+      state.pendingShotFilter = chip.dataset.filter;
+      document.querySelectorAll('#cam-filter-strip .filter-chip[data-filter]').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+      });
+      await renderShotPreview();
+    });
+    $('btn-cam-rotate').addEventListener('click', async () => {
+      state.pendingShotRotation = (state.pendingShotRotation + 90) % 360;
+      await renderShotPreview();
+    });
+    $('btn-cam-retake').addEventListener('click', returnToLiveCamera);
+    $('btn-cam-keep-next').addEventListener('click', () => commitPendingShot(true));
+    $('btn-cam-keep-done').addEventListener('click', () => commitPendingShot(false));
+
+    // Arrange modal
+    $('btn-arrange-close').addEventListener('click', () => $('modal-arrange').classList.add('hidden'));
+    $('modal-arrange').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-arrange') $('modal-arrange').classList.add('hidden');
+    });
+    $('arrange-tab-relative').addEventListener('click', () => {
+      state.arrangeTab = 'relative';
+      updateArrangeTabUI();
+      updateArrangePreviewNote();
+    });
+    $('arrange-tab-slot').addEventListener('click', () => {
+      state.arrangeTab = 'slot';
+      updateArrangeTabUI();
+      $('btn-arrange-apply').disabled = false;
+    });
+    document.querySelectorAll('.choice-pill[data-side]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.arrangeSide = btn.dataset.side;
+        updateArrangeSideUI();
+      });
+    });
+    $('sel-arrange-target').addEventListener('change', updateArrangePreviewNote);
+    $('btn-arrange-apply').addEventListener('click', applyArrangePlacement);
+    $('btn-arr-edit').addEventListener('click', () => {
+      $('modal-arrange').classList.add('hidden');
+      openEditor(state.arrangePageId);
+    });
+    $('btn-arr-retake').addEventListener('click', () => {
+      $('modal-arrange').classList.add('hidden');
+      openCamera(null, state.arrangePageId);
+    });
+    $('btn-arr-swap-mode').addEventListener('click', () => {
+      state.swapSourceId = state.arrangePageId;
+      $('modal-arrange').classList.add('hidden');
+      renderWorkspace();
+      toast('Tap any page or empty slot to swap');
+    });
+    $('btn-arr-delete').addEventListener('click', async () => {
+      const doc = state.activeDoc;
+      if (!doc || !state.arrangePageId) return;
+      doc.pages = BM.removePageById(doc.pages, state.arrangePageId, doc.mode, doc.coverOnRight);
+      $('modal-arrange').classList.add('hidden');
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('Page removed');
+    });
+
+    // Editor modal
+    $('btn-editor-close').addEventListener('click', () => $('modal-editor').classList.add('hidden'));
+    $('btn-editor-save').addEventListener('click', saveEditor);
+    $('editor-filter-strip').addEventListener('click', async (e) => {
+      const chip = e.target.closest('.filter-chip[data-filter]');
+      if (!chip) return;
+      state.editorFilter = chip.dataset.filter;
+      document.querySelectorAll('#editor-filter-strip .filter-chip').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+      });
+      await renderEditorCanvas();
+    });
+    ['crop-top', 'crop-bottom', 'crop-left', 'crop-right'].forEach((id) => {
+      $(id).addEventListener('input', async (e) => {
+        const key = id.replace('crop-', '');
+        state.editorCrop[key] = Number(e.target.value);
+        await renderEditorCanvas();
+      });
+    });
+    $('btn-crop-reset').addEventListener('click', async () => {
+      state.editorCrop = { top: 0, bottom: 0, left: 0, right: 0 };
+      ['crop-top', 'crop-bottom', 'crop-left', 'crop-right'].forEach((id) => ($(id).value = 0));
+      await renderEditorCanvas();
+    });
+    $('btn-editor-rot-l').addEventListener('click', async () => {
+      state.editorRotation = (state.editorRotation - 90 + 360) % 360;
+      await renderEditorCanvas();
+    });
+    $('btn-editor-rot-r').addEventListener('click', async () => {
+      state.editorRotation = (state.editorRotation + 90) % 360;
+      await renderEditorCanvas();
+    });
+    $('btn-editor-retake').addEventListener('click', () => {
+      state.retakePageId = state.editorPageId;
+      $('modal-editor').classList.add('hidden');
+      $('input-retake-camera').click();
+    });
+
+    // Reader modal
+    $('btn-reader-close').addEventListener('click', () => $('modal-reader').classList.add('hidden'));
+    $('btn-reader-export').addEventListener('click', () => {
+      $('modal-reader').classList.add('hidden');
+      openExportModal();
+    });
+    $('btn-reader-prev').addEventListener('click', () => {
+      state.readerIndex = Math.max(0, state.readerIndex - 1);
+      renderReader();
+    });
+    $('btn-reader-next').addEventListener('click', () => {
+      state.readerIndex += 1;
+      renderReader();
+    });
+    $('reader-stage').addEventListener('touchstart', (e) => {
+      state.readerTouchX = e.changedTouches[0].clientX;
+    }, { passive: true });
+    $('reader-stage').addEventListener('touchend', (e) => {
+      if (state.readerTouchX === null) return;
+      const dx = e.changedTouches[0].clientX - state.readerTouchX;
+      state.readerTouchX = null;
+      if (Math.abs(dx) < 48) return;
+      if (dx < 0) state.readerIndex += 1;
+      else state.readerIndex = Math.max(0, state.readerIndex - 1);
+      renderReader();
+    }, { passive: true });
+
+    // Export modal
+    $('btn-export-close').addEventListener('click', () => $('modal-export').classList.add('hidden'));
+    $('modal-export').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-export') $('modal-export').classList.add('hidden');
+    });
+    $('exp-layout-single').addEventListener('click', () => {
+      state.exportLayout = 'single';
+      updateExportLayoutUI();
+    });
+    $('exp-layout-spread').addEventListener('click', () => {
+      state.exportLayout = 'spread';
+      updateExportLayoutUI();
+    });
+    $('btn-export-download').addEventListener('click', () => buildAndExportPdf('download'));
+    $('btn-export-share').addEventListener('click', () => buildAndExportPdf('share'));
+  }
+
+  /* ----------------------------------------------------------------
+     Boot
+     ---------------------------------------------------------------- */
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+
+  bindEvents();
+  loadLibrary();
+})();
