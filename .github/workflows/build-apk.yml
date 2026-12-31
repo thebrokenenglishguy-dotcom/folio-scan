@@ -38,23 +38,25 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.1.1.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.1.2.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FolioScan-APK
-          path: FolioScan-v1.1.1.apk
+          path: FolioScan-v1.1.2.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: FolioScan Android APK (Latest — v1.1.1)
+          name: FolioScan Android APK (Latest — v1.1.2)
           body: |
-            Latest installable Android APK for **FolioScan v1.1.1** (`com.thebrokenenglishguy.folioscan`).
+            Latest installable Android APK for **FolioScan v1.1.2** (`com.thebrokenenglishguy.folioscan`).
 
-            **What's new in v1.1.1:**
-            - **New App Logo:** Updated to the new gold-and-navy crown scanner emblem everywhere (Android launcher & adaptive icons, in-app header, and PWA icons).
-            - Includes all **v1.1.0** features: touch drag-and-drop (**Swap**, **Place LEFT/RIGHT**, drop onto **Blank slots**), **+ Blank Spread**, **+ Blank Before / After**, and mobile dock layout fix.
-          files: FolioScan-v1.1.1.apk
+            **What's new in v1.1.2:**
+            - **Reliable Native Update Checker:** Checks Firestore `app_config/update` directly via native Android networking on launch AND every time you reopen the app (bypasses WebView cache/CORS issues).
+            - **Version Footer & Manual Check:** Shows `FolioScan v1.1.2` and a **Check for updates** button on the Home screen.
+            - **Book Mode Contrast Fix:** Fixed dark subtitle text on the **Book Mode** card.
+            - Includes the new gold-and-navy crown logo, touch drag-and-drop, and Blank Spreads.
+          files: FolioScan-v1.1.2.apk

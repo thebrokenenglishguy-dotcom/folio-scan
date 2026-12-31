@@ -10,8 +10,8 @@
   const DOC_URL = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/app_config/update`;
 
   // Current installed app version (keep in sync with android/app/build.gradle)
-  const CURRENT_VERSION = '1.1.1';
-  const CURRENT_VERSION_CODE = 3;
+  const CURRENT_VERSION = '1.1.2';
+  const CURRENT_VERSION_CODE = 4;
 
   function readField(fields, key) {
     const f = fields && fields[key];
@@ -40,21 +40,24 @@
     return false;
   }
 
-  async function checkForUpdate() {
-    if (!navigator.onLine) return null;
+  async function fetchUpdateDoc() {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
-
+    const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
     try {
-      const res = await fetch(DOC_URL, {
+      const bustUrl = `${DOC_URL}?t=${Date.now()}`;
+      const res = await fetch(bustUrl, {
         method: 'GET',
         cache: 'no-store',
         signal: controller ? controller.signal : undefined
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        return { ok: false, error: `HTTP ${res.status}` };
+      }
       const json = await res.json();
       const fields = json && json.fields;
-      if (!fields) return null;
+      if (!fields) {
+        return { ok: false, error: 'Missing update fields' };
+      }
 
       const latestVersion = readField(fields, 'latest_version') || '';
       const latestCode = readField(fields, 'latest_version_code');
@@ -62,11 +65,6 @@
       const downloadUrl = readField(fields, 'download_url') || 'https://github.com/thebrokenenglishguy-dotcom/folio-scan/releases/tag/latest';
       const forceUpdate = Boolean(readField(fields, 'force_update'));
 
-      if (!isNewerVersion(latestCode, latestVersion)) {
-        return null;
-      }
-
-      // Only allow safe https links
       let safeUrl = 'https://github.com/thebrokenenglishguy-dotcom/folio-scan/releases/tag/latest';
       try {
         const parsed = new URL(downloadUrl);
@@ -74,18 +72,30 @@
       } catch (_) {}
 
       return {
-        currentVersion: CURRENT_VERSION,
-        latestVersion: latestVersion || `v${latestCode}`,
-        latestCode,
-        updateMessage,
-        downloadUrl: safeUrl,
-        forceUpdate
+        ok: true,
+        updateAvailable: isNewerVersion(latestCode, latestVersion),
+        info: {
+          currentVersion: CURRENT_VERSION,
+          latestVersion: latestVersion || `v${latestCode}`,
+          latestCode,
+          updateMessage,
+          downloadUrl: safeUrl,
+          forceUpdate
+        }
       };
-    } catch (_) {
-      return null;
+    } catch (err) {
+      return { ok: false, error: (err && err.name === 'AbortError') ? 'Timeout' : 'Network error' };
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  async function checkForUpdate() {
+    const result = await fetchUpdateDoc();
+    if (result.ok && result.updateAvailable) {
+      return result.info;
+    }
+    return null;
   }
 
   function renderUpdateModal(info) {
@@ -120,6 +130,7 @@
   global.UpdateChecker = {
     CURRENT_VERSION,
     CURRENT_VERSION_CODE,
+    fetchUpdateDoc,
     checkForUpdate,
     renderUpdateModal
   };

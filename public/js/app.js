@@ -1830,7 +1830,7 @@
   };
 
   /* ----------------------------------------------------------------
-     Boot
+     Boot & Update Checker
      ---------------------------------------------------------------- */
   if ('serviceWorker' in navigator && !isNativeAndroid()) {
     window.addEventListener('load', () => {
@@ -1841,11 +1841,43 @@
   bindEvents();
   loadLibrary();
 
-  // Silently check Firestore app_config/update when online
-  if (window.UpdateChecker) {
-    setTimeout(async () => {
+  const verLabel = $('app-version-label');
+  if (verLabel && window.UpdateChecker) {
+    verLabel.textContent = `FolioScan v${window.UpdateChecker.CURRENT_VERSION}`;
+  }
+
+  const checkUpdatesBtn = $('btn-check-updates');
+  if (checkUpdatesBtn && window.UpdateChecker) {
+    checkUpdatesBtn.addEventListener('click', async () => {
+      if (isNativeAndroid() && window.AndroidBridge && window.AndroidBridge.checkUpdatesNow) {
+        toast('Checking for updates…');
+        window.AndroidBridge.checkUpdatesNow();
+        return;
+      }
+      checkUpdatesBtn.disabled = true;
+      toast('Checking for updates…');
+      const res = await window.UpdateChecker.fetchUpdateDoc();
+      checkUpdatesBtn.disabled = false;
+      if (!res.ok) {
+        toast(`Update check failed (${res.error})`);
+      } else if (res.updateAvailable) {
+        window.UpdateChecker.renderUpdateModal(res.info);
+      } else {
+        toast(`You're on the latest version (v${window.UpdateChecker.CURRENT_VERSION})`);
+      }
+    });
+  }
+
+  // Silently check Firestore app_config/update on web/PWA boot & resume
+  // (Native Android APK runs its own native HttpURLConnection checker in MainActivity.java)
+  if (window.UpdateChecker && !isNativeAndroid()) {
+    const runSilentCheck = async () => {
       const info = await window.UpdateChecker.checkForUpdate();
       if (info) window.UpdateChecker.renderUpdateModal(info);
-    }, 1200);
+    };
+    setTimeout(runSilentCheck, 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') runSilentCheck();
+    });
   }
 })();

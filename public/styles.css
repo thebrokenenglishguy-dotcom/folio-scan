@@ -331,6 +331,10 @@ button, input, select {
   color: var(--ink-secondary);
 }
 
+.mode-card-book .mode-card-text small {
+  color: rgba(248, 245, 238, 0.88);
+}
+
 /* Section Header & Doc Cards */
 .section-header {
   display: flex;
@@ -513,6 +517,18 @@ button, input, select {
 
 .empty-actions {
   margin-top: 16px;
+}
+
+.library-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 4px 0;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Workspace Topbar & Toolbar */

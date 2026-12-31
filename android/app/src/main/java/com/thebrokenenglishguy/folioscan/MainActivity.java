@@ -3,10 +3,12 @@ package com.thebrokenenglishguy.folioscan;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -29,11 +31,18 @@ import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -43,6 +52,9 @@ public class MainActivity extends Activity {
 
     private static final String VIRTUAL_HOST = "appassets.androidplatform.net";
     private static final String START_URL = "https://" + VIRTUAL_HOST + "/index.html";
+    private static final String UPDATE_DOC_URL =
+            "https://firestore.googleapis.com/v1/projects/folio-scan-9f6b0/databases/(default)/documents/app_config/update";
+    private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
     private static final int REQ_CAMERA = 1001;
     private static final int REQ_FILE_CHOOSER = 1002;
 
@@ -50,6 +62,9 @@ public class MainActivity extends Activity {
     private PermissionRequest pendingWebPermission;
     private ValueCallback<Uri[]> filePathCallback;
     private Uri cameraCaptureUri;
+    private AlertDialog updateDialog;
+    private long lastUpdateCheckMs = 0L;
+    private boolean checkingUpdate = false;
 
     private static final Map<String, String> MIME_MAP = new HashMap<>();
     static {
@@ -279,6 +294,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        long now = System.currentTimeMillis();
+        if (now - lastUpdateCheckMs > UPDATE_CHECK_COOLDOWN_MS) {
+            checkForUpdatesNative(false);
+        }
+    }
+
+    @Override
     public void onBackPressed() {
         if (webView != null) {
             webView.evaluateJavascript(
@@ -296,10 +320,174 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (updateDialog != null && updateDialog.isShowing()) {
+            updateDialog.dismiss();
+        }
         if (webView != null) {
             webView.destroy();
         }
         super.onDestroy();
+    }
+
+    private void checkForUpdatesNative(boolean manual) {
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        lastUpdateCheckMs = System.currentTimeMillis();
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                long currentCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? pi.getLongVersionCode()
+                        : pi.versionCode;
+                String currentName = pi.versionName != null ? pi.versionName : "1.0.0";
+
+                URL url = new URL(UPDATE_DOC_URL + "?t=" + System.currentTimeMillis());
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(10000);
+                conn.setUseCaches(false);
+                int status = conn.getResponseCode();
+                if (status != 200) {
+                    if (manual) {
+                        runOnUiThread(() -> Toast.makeText(
+                                MainActivity.this,
+                                "Update check failed (HTTP " + status + ")",
+                                Toast.LENGTH_SHORT
+                        ).show());
+                    }
+                    return;
+                }
+
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader br = new BufferedReader(
+                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                }
+
+                JSONObject json = new JSONObject(sb.toString());
+                JSONObject fields = json.optJSONObject("fields");
+                if (fields == null) return;
+
+                String latestVersion = readStringField(fields, "latest_version", "");
+                long latestCode = readLongField(fields, "latest_version_code", -1L);
+                String message = readStringField(
+                        fields,
+                        "update_message",
+                        "A new version of FolioScan is ready to install."
+                );
+                String downloadUrl = readStringField(
+                        fields,
+                        "download_url",
+                        "https://github.com/thebrokenenglishguy-dotcom/folio-scan/releases/tag/latest"
+                );
+                boolean forceUpdate = readBoolField(fields, "force_update", false);
+
+                if (downloadUrl == null || !downloadUrl.startsWith("https://")) {
+                    downloadUrl = "https://github.com/thebrokenenglishguy-dotcom/folio-scan/releases/tag/latest";
+                }
+
+                boolean isNewer = latestCode > currentCode;
+                if (!isNewer && latestCode < 0 && !latestVersion.isEmpty()) {
+                    isNewer = compareSemver(latestVersion, currentName) > 0;
+                }
+
+                final String finalDownload = downloadUrl;
+                final String finalVersion = latestVersion.isEmpty() ? String.valueOf(latestCode) : latestVersion;
+                if (isNewer) {
+                    runOnUiThread(() -> showUpdateDialog(currentName, finalVersion, message, finalDownload, forceUpdate));
+                } else if (manual) {
+                    runOnUiThread(() -> Toast.makeText(
+                            MainActivity.this,
+                            "You're on the latest version (v" + currentName + ")",
+                            Toast.LENGTH_SHORT
+                    ).show());
+                }
+            } catch (Exception e) {
+                if (manual) {
+                    runOnUiThread(() -> Toast.makeText(
+                            MainActivity.this,
+                            "Could not check updates (check internet).",
+                            Toast.LENGTH_SHORT
+                    ).show());
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+                checkingUpdate = false;
+            }
+        }).start();
+    }
+
+    private void showUpdateDialog(
+            String currentName,
+            String latestName,
+            String message,
+            String downloadUrl,
+            boolean forceUpdate
+    ) {
+        if (isFinishing() || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1 && isDestroyed())) {
+            return;
+        }
+        if (updateDialog != null && updateDialog.isShowing()) {
+            return;
+        }
+        String cleanLatest = latestName.replaceFirst("^[vV]", "");
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("Update Available (v" + currentName + " → v" + cleanLatest + ")")
+                .setMessage(message)
+                .setCancelable(!forceUpdate)
+                .setPositiveButton("Download Update", (d, w) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)));
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Could not open download link.", Toast.LENGTH_SHORT).show();
+                    }
+                });
+        if (!forceUpdate) {
+            builder.setNegativeButton("Later", null);
+        }
+        updateDialog = builder.show();
+    }
+
+    private String readStringField(JSONObject fields, String key, String fallback) {
+        JSONObject obj = fields.optJSONObject(key);
+        if (obj == null) return fallback;
+        if (obj.has("stringValue")) return obj.optString("stringValue", fallback);
+        return fallback;
+    }
+
+    private long readLongField(JSONObject fields, String key, long fallback) {
+        JSONObject obj = fields.optJSONObject(key);
+        if (obj == null) return fallback;
+        try {
+            if (obj.has("integerValue")) return Long.parseLong(obj.optString("integerValue"));
+            if (obj.has("doubleValue")) return (long) obj.optDouble("doubleValue", fallback);
+            if (obj.has("stringValue")) return Long.parseLong(obj.optString("stringValue").trim());
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
+    private boolean readBoolField(JSONObject fields, String key, boolean fallback) {
+        JSONObject obj = fields.optJSONObject(key);
+        if (obj == null) return fallback;
+        if (obj.has("booleanValue")) return obj.optBoolean("booleanValue", fallback);
+        return fallback;
+    }
+
+    private int compareSemver(String a, String b) {
+        String[] pa = a.replaceFirst("^[vV]", "").trim().split("\\.");
+        String[] pb = b.replaceFirst("^[vV]", "").trim().split("\\.");
+        int len = Math.max(pa.length, pb.length);
+        for (int i = 0; i < len; i++) {
+            int av = 0, bv = 0;
+            try { if (i < pa.length) av = Integer.parseInt(pa[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+            try { if (i < pb.length) bv = Integer.parseInt(pb[i].replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+            if (av != bv) return Integer.compare(av, bv);
+        }
+        return 0;
     }
 
     /**
@@ -309,6 +497,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
+        }
+
+        @JavascriptInterface
+        public void checkUpdatesNow() {
+            runOnUiThread(() -> checkForUpdatesNative(true));
         }
 
         @JavascriptInterface
