@@ -4,15 +4,24 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      HAS_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check Firebase secret
+        if: env.HAS_SA != 'true'
+        run: |
+          echo "Skipping Firebase deploy: add FIREBASE_SERVICE_ACCOUNT secret in Settings -> Secrets and variables -> Actions to enable live auto-deploy to folio-scan-9f6b0."
+
       - name: Deploy to Firebase Hosting
+        if: env.HAS_SA == 'true'
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}
