@@ -270,6 +270,49 @@
     return trimTrailingNulls(next);
   }
 
+  function insertBlankRelative(pages, targetId, position, coverOnRight) {
+    const next = Array.isArray(pages) ? pages.slice() : [];
+    const idx = findIndexById(next, targetId);
+    if (idx < 0) return next;
+    const blank = createBlankPage('Blank slot');
+    const insertIdx = position === 'before' ? idx : idx + 1;
+    if (coverOnRight && insertIdx === 0) {
+      next.splice(1, 0, blank);
+    } else {
+      next.splice(insertIdx, 0, blank);
+    }
+    return trimTrailingNulls(next);
+  }
+
+  function addBlankSpread(pages, coverOnRight) {
+    const next = Array.isArray(pages) ? pages.slice() : [];
+    // Ensure even boundary for a fresh spread
+    if (coverOnRight && next.length === 0) next.push(null);
+    if (next.length % 2 === 1) next.push(null);
+    next.push(createBlankPage('Blank slot'), createBlankPage('Blank slot'));
+    return next;
+  }
+
+  function reorderSingle(pages, sourceId, targetId, placement) {
+    const compact = compactPagesOnly(pages);
+    const srcIdx = compact.findIndex((p) => p.id === sourceId);
+    const tgtIdx = compact.findIndex((p) => p.id === targetId);
+    if (srcIdx < 0 || tgtIdx < 0 || srcIdx === tgtIdx) return compact;
+
+    if (placement === 'swap') {
+      const tmp = compact[srcIdx];
+      compact[srcIdx] = compact[tgtIdx];
+      compact[tgtIdx] = tmp;
+      return compact;
+    }
+
+    const [moved] = compact.splice(srcIdx, 1);
+    let newTgtIdx = compact.findIndex((p) => p.id === targetId);
+    if (placement === 'right') newTgtIdx += 1;
+    compact.splice(Math.max(0, newTgtIdx), 0, moved);
+    return compact;
+  }
+
   function describeNextCaptureSlot(pages, coverOnRight, overrideSlotIndex) {
     if (typeof overrideSlotIndex === 'number' && overrideSlotIndex >= 0) {
       return getSpreadMeta(overrideSlotIndex);
@@ -298,6 +341,9 @@
     removePageById,
     moveSinglePage,
     toggleCoverOnRight,
+    insertBlankRelative,
+    addBlankSpread,
+    reorderSingle,
     describeNextCaptureSlot
   };
 })(window);

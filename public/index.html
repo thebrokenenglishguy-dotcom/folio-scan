@@ -130,11 +130,12 @@
 
       <!-- Canvas area -->
       <main id="workspace-scroll" class="workspace-main">
+        <p id="drag-tip" class="drag-tip hidden">Drag <strong>⋮⋮</strong> or hold any page to <strong>swap</strong>, place <strong>left/right</strong>, or drop on a <strong>blank slot</strong>.</p>
         <div id="single-list" class="single-list hidden"></div>
         <div id="book-spreads" class="book-spreads hidden"></div>
         <div id="workspace-empty" class="empty-state compact hidden">
           <h3 id="ws-empty-title">Ready for Page 1</h3>
-          <p id="ws-empty-desc">Tap Camera below to snap your first page, or upload photos from your phone.</p>
+          <p id="ws-empty-desc">Tap Scan Page below to capture one page after another, or pick photos from Gallery.</p>
         </div>
       </main>
 
@@ -306,6 +307,8 @@
         <button id="btn-arrange-apply" class="btn btn-primary btn-block" type="button">Apply Placement</button>
 
         <div class="arrange-quick-actions">
+          <button id="btn-arr-blank-before" class="btn btn-secondary btn-sm" type="button">+ Blank Before</button>
+          <button id="btn-arr-blank-after" class="btn btn-secondary btn-sm" type="button">+ Blank After</button>
           <button id="btn-arr-edit" class="btn btn-secondary btn-sm" type="button">Edit / Filter</button>
           <button id="btn-arr-retake" class="btn btn-secondary btn-sm" type="button">Retake Photo</button>
           <button id="btn-arr-swap-mode" class="btn btn-secondary btn-sm" type="button">Tap to Swap</button>

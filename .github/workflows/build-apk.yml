@@ -38,22 +38,24 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.0.0.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.1.0.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FolioScan-APK
-          path: FolioScan-v1.0.0.apk
+          path: FolioScan-v1.1.0.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: FolioScan Android APK (Latest)
+          name: FolioScan Android APK (Latest — v1.1.0)
           body: |
-            Latest installable Android APK for **FolioScan** (`com.thebrokenenglishguy.folioscan`).
+            Latest installable Android APK for **FolioScan v1.1.0** (`com.thebrokenenglishguy.folioscan`).
 
-            - Tap **`FolioScan-v1.0.0.apk`** below to download and install on your Android phone.
-            - Includes Single Pages scanner, Book Mode (Left/Right spread arrangement), offline PDF export to `Downloads/FolioScan/`, and native Android Share.
-          files: FolioScan-v1.0.0.apk
+            **What's new in v1.1.0:**
+            - **Touch Drag & Drop:** Drag the `⋮⋮` grip (or press-and-hold any page) to **swap**, place **LEFT/RIGHT** beside another page, or **drop onto any blank/empty slot** with smooth auto-scroll.
+            - **Blank Pages & Spreads:** Add a **Blank** page from the dock (now scrolls straight to it), **+ Blank Spread**, or **+ Blank Before / After** inside **Arrange**.
+            - **Mobile layout fix:** Bottom dock (`Gallery | Scan Page | Blank`) now fits cleanly inside narrow Android screens with zero edge clipping.
+          files: FolioScan-v1.1.0.apk

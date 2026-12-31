@@ -102,7 +102,8 @@
     up: '<svg viewBox="0 0 24 24" class="icon"><path d="m18 15-6-6-6 6"/></svg>',
     down: '<svg viewBox="0 0 24 24" class="icon"><path d="m6 9 6 6 6-6"/></svg>',
     trash: '<svg viewBox="0 0 24 24" class="icon"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
-    arrange: '<svg viewBox="0 0 24 24" class="icon"><path d="M2 6h8v12H2zM14 6h8v12h-8z"/></svg>'
+    arrange: '<svg viewBox="0 0 24 24" class="icon"><path d="M2 6h8v12H2zM14 6h8v12h-8z"/></svg>',
+    grip: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>'
   };
 
   /* ----------------------------------------------------------------
@@ -341,6 +342,8 @@
     const singleEl = $('single-list');
     const bookEl = $('book-spreads');
     const emptyEl = $('workspace-empty');
+    const dragTip = $('drag-tip');
+    dragTip.classList.toggle('hidden', actualPages.length < 1);
 
     if (isBook) {
       singleEl.classList.add('hidden');
@@ -367,11 +370,15 @@
       const isSwapTgt = state.swapSourceId && !isSwapSrc;
 
       const card = document.createElement('article');
-      card.className = 'page-card' + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
+      card.className = 'page-card drop-target-zone' + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
+      card.dataset.dropZone = 'single';
+      card.dataset.pageId = page.id;
+      card.dataset.slotIndex = String(idx);
+      card.dataset.isBlank = page.type === 'blank' ? 'true' : 'false';
 
       const mediaHtml = page.type === 'blank'
-        ? '<div class="page-blank-face">Blank Page</div>'
-        : `<img src="${page.displayDataUrl}" alt="Page ${idx + 1}">`;
+        ? '<div class="page-blank-face">Blank Page<small style="font-size:0.65rem;opacity:0.75;text-transform:none;letter-spacing:0;">Drop photo here</small></div>'
+        : `<img src="${page.displayDataUrl}" alt="Page ${idx + 1}" draggable="false">`;
 
       card.innerHTML = `
         <div class="page-card-media">
@@ -381,6 +388,7 @@
         <div class="page-card-footer">
           <span class="page-card-note">${escapeHtml(page.note || `Page ${idx + 1}`)}</span>
           <div class="mini-btn-row">
+            <button class="drag-grip" type="button" aria-label="Drag Page ${idx + 1}" title="Drag to move">${ICONS.grip}</button>
             <button class="mini-btn btn-up" type="button" aria-label="Move up" ${idx === 0 ? 'disabled' : ''}>${ICONS.up}</button>
             <button class="mini-btn btn-dn" type="button" aria-label="Move down" ${idx === pages.length - 1 ? 'disabled' : ''}>${ICONS.down}</button>
             <button class="mini-btn accent btn-arr" type="button">Arrange</button>
@@ -388,7 +396,14 @@
         </div>
       `;
 
-      card.querySelector('.page-card-media').addEventListener('click', () => onPageTap(page.id));
+      const mediaEl = card.querySelector('.page-card-media');
+      const gripEl = card.querySelector('.drag-grip');
+      attachDraggable(card, mediaEl, gripEl, page, idx);
+
+      mediaEl.addEventListener('click', () => {
+        if (dragState.suppressClick) return;
+        onPageTap(page.id);
+      });
       card.querySelector('.btn-up').addEventListener('click', async () => {
         doc.pages = BM.moveSinglePage(doc.pages, page.id, -1);
         await persistActiveDoc();
@@ -448,16 +463,35 @@
       container.appendChild(block);
     });
 
-    // Add quick "+ New Spread" button at the end of Book Mode
-    const addSpreadBtn = document.createElement('button');
-    addSpreadBtn.className = 'btn btn-secondary btn-block';
-    addSpreadBtn.type = 'button';
-    addSpreadBtn.innerHTML = `${ICONS.plus} Add Next Spread (Left &amp; Right)`;
-    addSpreadBtn.addEventListener('click', async () => {
+    // Quick add spread buttons at the bottom of Book Mode
+    const addRow = document.createElement('div');
+    addRow.className = 'spread-add-row';
+
+    const scanSpreadBtn = document.createElement('button');
+    scanSpreadBtn.className = 'btn btn-secondary';
+    scanSpreadBtn.type = 'button';
+    scanSpreadBtn.innerHTML = `${ICONS.plus} Scan Spread`;
+    scanSpreadBtn.addEventListener('click', () => {
       const nextSlot = spreads.length * 2;
       openCamera(nextSlot);
     });
-    container.appendChild(addSpreadBtn);
+
+    const blankSpreadBtn = document.createElement('button');
+    blankSpreadBtn.className = 'btn btn-secondary';
+    blankSpreadBtn.type = 'button';
+    blankSpreadBtn.innerHTML = `${ICONS.plus} Blank Spread`;
+    blankSpreadBtn.addEventListener('click', async () => {
+      doc.pages = BM.addBlankSpread(doc.pages, doc.coverOnRight);
+      await persistActiveDoc();
+      renderWorkspace();
+      const blocks = $('book-spreads').querySelectorAll('.spread-block');
+      if (blocks.length) blocks[blocks.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast('Blank spread added — drag photos onto it!');
+    });
+
+    addRow.appendChild(scanSpreadBtn);
+    addRow.appendChild(blankSpreadBtn);
+    container.appendChild(addRow);
   }
 
   function createBookSlotEl(doc, page, slotIndex, side, isCoverSpacer, pMap) {
@@ -472,20 +506,25 @@
     const isSwapSrc = page && state.swapSourceId === page.id;
     const isSwapTgt = state.swapSourceId && !isSwapSrc;
 
-    el.className = `book-slot ${side}` + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
+    el.className = `book-slot drop-target-zone ${side}` + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
+    el.dataset.dropZone = 'book';
+    el.dataset.slotIndex = String(slotIndex);
+    el.dataset.side = side;
 
     if (!page) {
+      el.dataset.isBlank = 'true';
+      el.dataset.pageId = '';
       const spMeta = BM.getSpreadMeta(slotIndex);
       el.innerHTML = `
         <button class="slot-empty" type="button">
           ${ICONS.plus}
           <strong>${sideLabel} Page</strong>
-          <small>Spread ${spMeta.spreadNumber}</small>
+          <small>Spread ${spMeta.spreadNumber} · Tap or drop here</small>
         </button>
       `;
       el.querySelector('.slot-empty').addEventListener('click', async () => {
+        if (dragState.suppressClick) return;
         if (state.swapSourceId) {
-          // Move swapped page directly into this empty slot!
           const srcIdx = doc.pages.findIndex((p) => p && p.id === state.swapSourceId);
           if (srcIdx >= 0) {
             doc.pages = BM.swapSlots(doc.pages, srcIdx, slotIndex);
@@ -502,9 +541,12 @@
     }
 
     const pNum = pMap.get(page.id);
+    el.dataset.pageId = page.id;
+    el.dataset.isBlank = page.type === 'blank' ? 'true' : 'false';
+
     const mediaHtml = page.type === 'blank'
-      ? '<div class="page-blank-face">Blank Page</div>'
-      : `<img src="${page.displayDataUrl}" alt="Page ${pNum} (${sideLabel})">`;
+      ? '<div class="page-blank-face">Blank Page<small style="font-size:0.65rem;opacity:0.75;text-transform:none;letter-spacing:0;">Drop photo here</small></div>'
+      : `<img src="${page.displayDataUrl}" alt="Page ${pNum} (${sideLabel})" draggable="false">`;
 
     el.innerHTML = `
       <div class="slot-media">
@@ -513,11 +555,21 @@
       </div>
       <div class="slot-footer">
         <span class="slot-page-caption">${escapeHtml(page.note || `Page ${pNum}`)}</span>
-        <button class="mini-btn accent btn-arr" type="button">Arrange</button>
+        <div class="slot-footer-actions">
+          <button class="drag-grip" type="button" aria-label="Drag Page ${pNum}" title="Drag to move">${ICONS.grip}</button>
+          <button class="mini-btn accent btn-arr" type="button">Arrange</button>
+        </div>
       </div>
     `;
 
-    el.querySelector('.slot-media').addEventListener('click', () => onPageTap(page.id));
+    const mediaEl = el.querySelector('.slot-media');
+    const gripEl = el.querySelector('.drag-grip');
+    attachDraggable(el, mediaEl, gripEl, page, slotIndex);
+
+    mediaEl.addEventListener('click', () => {
+      if (dragState.suppressClick) return;
+      onPageTap(page.id);
+    });
     el.querySelector('.btn-arr').addEventListener('click', () => openArrangeModal(page.id));
     return el;
   }
@@ -540,6 +592,258 @@
     }
     openArrangeModal(pageId);
   }
+
+  /* ----------------------------------------------------------------
+     Touch & Pointer Drag-and-Drop Engine (Book & Single Modes)
+     - Grip handle (⋮⋮): drag starts IMMEDIATELY
+     - Page image: press-and-hold (240ms) lifts card (never fights scroll!)
+     - Drop on Blank/Empty slot: moves photo straight into that spot
+     - Drop on Left/Right edge of photo: places BESIDE it (LEFT / RIGHT)
+     - Drop on Center of photo: swaps exact positions
+     ---------------------------------------------------------------- */
+  const dragState = {
+    active: false,
+    suppressClick: false,
+    sourceEl: null,
+    sourceId: null,
+    sourceSlot: -1,
+    ghost: null,
+    targetEl: null,
+    placement: null, // 'move-blank' | 'swap' | 'left' | 'right'
+    holdTimer: null,
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    lastY: 0,
+    scrollRaf: null
+  };
+
+  function clearDropIndicators() {
+    document.querySelectorAll('.drop-indicator').forEach((n) => n.remove());
+  }
+
+  function createDragGhost(page, x, y) {
+    const g = document.createElement('div');
+    g.className = 'drag-ghost';
+    if (page.type === 'blank' || !page.displayDataUrl) {
+      g.innerHTML = '<span class="ghost-blank">Blank Page</span>';
+    } else {
+      g.innerHTML = `<img src="${page.displayDataUrl}" alt="">`;
+    }
+    g.style.left = `${x}px`;
+    g.style.top = `${y}px`;
+    document.body.appendChild(g);
+    return g;
+  }
+
+  function startAutoScrollLoop() {
+    if (dragState.scrollRaf) return;
+    const step = () => {
+      if (!dragState.active) {
+        dragState.scrollRaf = null;
+        return;
+      }
+      const vh = window.innerHeight || document.documentElement.clientHeight;
+      const edge = 92;
+      if (dragState.lastY < edge) {
+        window.scrollBy(0, -Math.max(4, Math.round((edge - dragState.lastY) / 5)));
+      } else if (dragState.lastY > vh - edge) {
+        window.scrollBy(0, Math.max(4, Math.round((dragState.lastY - (vh - edge)) / 5)));
+      }
+      dragState.scrollRaf = requestAnimationFrame(step);
+    };
+    dragState.scrollRaf = requestAnimationFrame(step);
+  }
+
+  function beginDrag(sourceEl, page, slotIndex, clientX, clientY, pointerId) {
+    if (dragState.active) return;
+    dragState.active = true;
+    dragState.suppressClick = true;
+    dragState.sourceEl = sourceEl;
+    dragState.sourceId = page.id;
+    dragState.sourceSlot = slotIndex;
+    dragState.pointerId = pointerId;
+    dragState.lastY = clientY;
+    dragState.targetEl = null;
+    dragState.placement = null;
+
+    sourceEl.classList.add('drag-source-active');
+    document.body.classList.add('is-dragging-page');
+    dragState.ghost = createDragGhost(page, clientX, clientY);
+    if (navigator.vibrate) {
+      try { navigator.vibrate(18); } catch (_) {}
+    }
+    startAutoScrollLoop();
+  }
+
+  function updateDragTarget(clientX, clientY) {
+    clearDropIndicators();
+    dragState.targetEl = null;
+    dragState.placement = null;
+
+    if (!dragState.ghost) return;
+    const elUnder = document.elementFromPoint(clientX, clientY);
+    const zone = elUnder ? elUnder.closest('.drop-target-zone') : null;
+    if (!zone) return;
+
+    const tgtSlot = Number(zone.dataset.slotIndex);
+    const tgtId = zone.dataset.pageId || '';
+    if (tgtId && tgtId === dragState.sourceId) return;
+    if (!tgtId && tgtSlot === dragState.sourceSlot) return;
+
+    const isBlank = zone.dataset.isBlank === 'true';
+    const rect = zone.getBoundingClientRect();
+    const relX = (clientX - rect.left) / Math.max(1, rect.width);
+
+    const indicator = document.createElement('div');
+    indicator.className = 'drop-indicator';
+
+    let label = 'Swap ↔';
+    if (isBlank) {
+      dragState.placement = 'move-blank';
+      label = 'Drop here';
+    } else if (relX < 0.28) {
+      dragState.placement = 'left';
+      indicator.classList.add('edge-left');
+      label = state.activeDoc && state.activeDoc.mode === 'book' ? 'Place LEFT' : 'Before';
+    } else if (relX > 0.72) {
+      dragState.placement = 'right';
+      indicator.classList.add('edge-right');
+      label = state.activeDoc && state.activeDoc.mode === 'book' ? 'Place RIGHT' : 'After';
+    } else {
+      dragState.placement = 'swap';
+      label = 'Swap ↔';
+    }
+
+    indicator.innerHTML = `<span class="drop-pill">${label}</span>`;
+    zone.appendChild(indicator);
+    dragState.targetEl = zone;
+  }
+
+  async function finishDrag() {
+    clearTimeout(dragState.holdTimer);
+    dragState.holdTimer = null;
+    if (!dragState.active) return;
+
+    const { sourceId, sourceSlot, targetEl, placement } = dragState;
+
+    if (dragState.sourceEl) dragState.sourceEl.classList.remove('drag-source-active');
+    if (dragState.ghost) dragState.ghost.remove();
+    clearDropIndicators();
+    document.body.classList.remove('is-dragging-page');
+    if (dragState.scrollRaf) {
+      cancelAnimationFrame(dragState.scrollRaf);
+      dragState.scrollRaf = null;
+    }
+
+    dragState.active = false;
+    dragState.sourceEl = null;
+    dragState.ghost = null;
+    dragState.targetEl = null;
+    dragState.placement = null;
+    dragState.pointerId = null;
+
+    setTimeout(() => { dragState.suppressClick = false; }, 120);
+
+    const doc = state.activeDoc;
+    if (!doc || !targetEl || !placement) return;
+
+    const tgtSlot = Number(targetEl.dataset.slotIndex);
+    const tgtId = targetEl.dataset.pageId || '';
+
+    if (doc.mode === 'book') {
+      if (placement === 'move-blank' || placement === 'swap') {
+        doc.pages = BM.swapSlots(doc.pages, sourceSlot, tgtSlot);
+        toast(placement === 'move-blank' ? 'Moved to blank slot' : 'Pages swapped');
+      } else if (tgtId) {
+        doc.pages = BM.placeRelative(doc.pages, sourceId, tgtId, placement, doc.coverOnRight);
+        toast(`Placed on ${placement.toUpperCase()} side`);
+      }
+    } else {
+      if (tgtId) {
+        doc.pages = BM.reorderSingle(doc.pages, sourceId, tgtId, placement === 'move-blank' ? 'swap' : placement);
+        toast(placement === 'swap' || placement === 'move-blank' ? 'Pages swapped' : 'Page moved');
+      }
+    }
+
+    await persistActiveDoc();
+    renderWorkspace();
+  }
+
+  function cancelDragHold() {
+    if (dragState.holdTimer) {
+      clearTimeout(dragState.holdTimer);
+      dragState.holdTimer = null;
+    }
+  }
+
+  function attachDraggable(containerEl, mediaEl, gripEl, page, slotIndex) {
+    // 1. Grip handle starts drag IMMEDIATELY on touch or mouse
+    if (gripEl) {
+      gripEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { gripEl.setPointerCapture(e.pointerId); } catch (_) {}
+        beginDrag(containerEl, page, slotIndex, e.clientX, e.clientY, e.pointerId);
+      });
+    }
+
+    // 2. Press-and-hold (240ms) on page thumbnail starts drag without fighting scroll
+    mediaEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      cancelDragHold();
+      dragState.startX = e.clientX;
+      dragState.startY = e.clientY;
+      const pid = e.pointerId;
+      dragState.holdTimer = setTimeout(() => {
+        dragState.holdTimer = null;
+        beginDrag(containerEl, page, slotIndex, dragState.startX, dragState.startY, pid);
+      }, 240);
+    });
+
+    mediaEl.addEventListener('pointermove', (e) => {
+      if (dragState.holdTimer && Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY) > 10) {
+        cancelDragHold();
+      }
+    });
+    mediaEl.addEventListener('pointerup', cancelDragHold);
+    mediaEl.addEventListener('pointercancel', cancelDragHold);
+    mediaEl.addEventListener('contextmenu', (e) => {
+      if (dragState.active || dragState.holdTimer) e.preventDefault();
+    });
+  }
+
+  // Global drag tracking listeners (attached once)
+  document.addEventListener('pointermove', (e) => {
+    if (!dragState.active) return;
+    e.preventDefault();
+    dragState.lastY = e.clientY;
+    if (dragState.ghost) {
+      dragState.ghost.style.left = `${e.clientX}px`;
+      dragState.ghost.style.top = `${e.clientY}px`;
+    }
+    updateDragTarget(e.clientX, e.clientY);
+  }, { passive: false });
+
+  document.addEventListener('pointerup', () => {
+    cancelDragHold();
+    if (dragState.active) finishDrag();
+  });
+
+  document.addEventListener('pointercancel', () => {
+    cancelDragHold();
+    if (dragState.active) {
+      dragState.targetEl = null;
+      dragState.placement = null;
+      finishDrag();
+    }
+  });
+
+  // Also prevent touchmove scroll ONLY while actively dragging a page
+  document.addEventListener('touchmove', (e) => {
+    if (dragState.active) e.preventDefault();
+  }, { passive: false });
 
   /* ----------------------------------------------------------------
      Mode Toggle & Cover Option
@@ -1254,11 +1558,13 @@
     });
     $('btn-dock-blank').addEventListener('click', async () => {
       if (!state.activeDoc) return;
-      const blank = BM.createBlankPage();
+      const blank = BM.createBlankPage('Blank slot');
       state.activeDoc.pages = BM.insertAtSlot(state.activeDoc.pages, blank, null, state.activeDoc.coverOnRight);
       await persistActiveDoc();
       renderWorkspace();
-      toast('Blank page inserted');
+      const targetEl = document.querySelector(`[data-page-id="${blank.id}"]`);
+      if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      toast('Blank page added — drag any photo onto it!');
     });
 
     // File inputs
@@ -1363,6 +1669,24 @@
     });
     $('sel-arrange-target').addEventListener('change', updateArrangePreviewNote);
     $('btn-arrange-apply').addEventListener('click', applyArrangePlacement);
+    $('btn-arr-blank-before').addEventListener('click', async () => {
+      const doc = state.activeDoc;
+      if (!doc || !state.arrangePageId) return;
+      doc.pages = BM.insertBlankRelative(doc.pages, state.arrangePageId, 'before', doc.coverOnRight);
+      $('modal-arrange').classList.add('hidden');
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('Blank page inserted before');
+    });
+    $('btn-arr-blank-after').addEventListener('click', async () => {
+      const doc = state.activeDoc;
+      if (!doc || !state.arrangePageId) return;
+      doc.pages = BM.insertBlankRelative(doc.pages, state.arrangePageId, 'after', doc.coverOnRight);
+      $('modal-arrange').classList.add('hidden');
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('Blank page inserted after');
+    });
     $('btn-arr-edit').addEventListener('click', () => {
       $('modal-arrange').classList.add('hidden');
       openEditor(state.arrangePageId);
