@@ -1,0 +1,45 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Project: folio-scan-9f6b0 (FolioScan)
+//
+// This security rules file assumes the following data structure:
+//
+// Collection: app_config
+// Document ID: update (singleton document)
+// Access: Public single-document `get` only (no `list`/enumeration);
+//         all client writes denied (edited exclusively in Firebase Console).
+// Fields (public release metadata only — NEVER store PII or secrets here):
+//   - latest_version: string (version label, e.g., "1.0.1")
+//   - latest_version_code: int / number (build version code)
+//   - update_message: string (message shown in the update modal)
+//   - download_url: string (HTTPS download link)
+//   - force_update: bool (whether the update prompt is mandatory)
+//
+// All other collections, subcollections, and documents are denied by default.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Publicly readable singleton version-check document fetched via the
+    // Firestore REST API (unauthenticated GET) by public/js/update-checker.js.
+    match /app_config/update {
+      // Allow single-document fetch only; deny collection enumeration.
+      allow get: if true;
+      allow list: if false;
+
+      // Managed exclusively by the project owner in Firebase Console / Admin SDK.
+      allow write: if false;
+    }
+
+    // Default deny: block all reads and writes to every other path
+    // (including any subcollections under /app_config/update).
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

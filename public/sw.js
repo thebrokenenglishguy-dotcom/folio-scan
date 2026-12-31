@@ -1,4 +1,4 @@
-const CACHE_NAME = 'folioscan-v1';
+const CACHE_NAME = 'folioscan-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   '/js/storage.js',
   '/js/image-processor.js',
   '/js/pdf-export.js',
+  '/js/update-checker.js',
   '/js/app.js',
   '/assets/icon-192.png',
   '/assets/icon-512.png',

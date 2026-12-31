@@ -1473,6 +1473,12 @@
      Android Hardware / Gesture Back Button Handler
      ---------------------------------------------------------------- */
   window.__folioHandleBack = function () {
+    const updateModal = $('modal-update');
+    if (updateModal && !updateModal.classList.contains('hidden')) {
+      if (updateModal.dataset.force === 'true') return true;
+      updateModal.classList.add('hidden');
+      return true;
+    }
     const modals = [
       { id: 'modal-camera', close: closeCamera },
       { id: 'modal-editor', close: () => $('modal-editor').classList.add('hidden') },
@@ -1510,4 +1516,12 @@
 
   bindEvents();
   loadLibrary();
+
+  // Silently check Firestore app_config/update when online
+  if (window.UpdateChecker) {
+    setTimeout(async () => {
+      const info = await window.UpdateChecker.checkForUpdate();
+      if (info) window.UpdateChecker.renderUpdateModal(info);
+    }, 1200);
+  }
 })();
