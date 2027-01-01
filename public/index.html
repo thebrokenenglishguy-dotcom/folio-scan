@@ -106,7 +106,7 @@
         </section>
 
         <footer class="library-footer">
-          <span id="app-version-label">FolioScan v1.2.2</span>
+          <span id="app-version-label">FolioScan v1.2.3</span>
           <button id="btn-check-updates" class="btn btn-text btn-sm" type="button">Check for updates</button>
         </footer>
       </main>
@@ -123,8 +123,9 @@
           <span id="workspace-meta" class="workspace-meta">0 pages</span>
         </div>
         <div class="workspace-top-actions">
-          <button id="btn-reader" class="icon-btn" type="button" aria-label="Preview reader" title="Preview">
+          <button id="btn-reader" class="btn btn-secondary btn-sm btn-reader-pill" type="button" aria-label="View document" title="View">
             <svg viewBox="0 0 24 24" class="icon"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>View</span>
           </button>
           <button id="btn-export-open" class="btn btn-primary btn-sm" type="button">Export</button>
         </div>
@@ -384,6 +385,10 @@
         <button id="btn-arrange-apply" class="btn btn-primary btn-block" type="button">Apply Placement</button>
 
         <div class="arrange-quick-actions">
+          <button id="btn-arr-view" class="btn btn-secondary btn-sm" type="button" style="grid-column: 1 / -1;">
+            <svg viewBox="0 0 24 24" class="icon"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            View Page Full Screen
+          </button>
           <button id="btn-arr-blank-before" class="btn btn-secondary btn-sm" type="button">+ Blank Before</button>
           <button id="btn-arr-blank-after" class="btn btn-secondary btn-sm" type="button">+ Blank After</button>
           <button id="btn-arr-edit" class="btn btn-secondary btn-sm" type="button">Edit / Filter</button>

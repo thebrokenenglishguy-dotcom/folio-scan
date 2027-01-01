@@ -123,7 +123,8 @@
     trash: '<svg viewBox="0 0 24 24" class="icon"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
     arrange: '<svg viewBox="0 0 24 24" class="icon"><path d="M2 6h8v12H2zM14 6h8v12h-8z"/></svg>',
     grip: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>',
-    close: '<svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>'
+    close: '<svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" class="icon"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>'
   };
 
   /* ----------------------------------------------------------------
@@ -492,6 +493,7 @@
             <button class="drag-grip" type="button" aria-label="Drag Page ${idx + 1}" title="Drag to move">${ICONS.grip}</button>
             <button class="mini-btn btn-up" type="button" aria-label="Move up" ${idx === 0 ? 'disabled' : ''}>${ICONS.up}</button>
             <button class="mini-btn btn-dn" type="button" aria-label="Move down" ${idx === pages.length - 1 ? 'disabled' : ''}>${ICONS.down}</button>
+            <button class="mini-btn btn-view-page" type="button" aria-label="View Page ${idx + 1}" title="View full screen">${ICONS.eye}</button>
             <button class="mini-btn accent btn-arr" type="button">Arrange</button>
           </div>
         </div>
@@ -530,6 +532,7 @@
         await persistActiveDoc();
         renderWorkspace();
       });
+      card.querySelector('.btn-view-page').addEventListener('click', () => openReader(idx, 'single'));
       card.querySelector('.btn-arr').addEventListener('click', () => openArrangeModal(page.id));
 
       container.appendChild(card);
@@ -545,13 +548,14 @@
     const spreads = BM.buildSpreads(doc.pages || [], doc.coverOnRight);
     const pMap = BM.getPageNumberMap(doc.pages || []);
 
-    spreads.forEach((sp) => {
+    spreads.forEach((sp, spreadIdx) => {
       const block = document.createElement('section');
       block.className = 'spread-block';
 
       const bothBlankOrEmpty = isSlotEmptyOrBlank(sp.left) && isSlotEmptyOrBlank(sp.right);
       const canDeleteSpread = bothBlankOrEmpty && spreads.length > 1;
       const canSwap = Boolean(sp.left || sp.right);
+      const canView = Boolean(sp.left || sp.right);
       const headerLabel = sp.isCoverSpacer
         ? `Spread ${sp.spreadNumber} · Cover`
         : `Spread ${sp.spreadNumber}`;
@@ -560,12 +564,19 @@
         <div class="spread-header">
           <span class="spread-title">${headerLabel}</span>
           <div class="spread-actions">
+            ${canView ? `<button class="spread-view-btn" type="button" aria-label="View Spread ${sp.spreadNumber}">${ICONS.eye} View</button>` : ''}
             ${canDeleteSpread ? `<button class="spread-del-btn" type="button">${ICONS.trash} Delete</button>` : ''}
             ${canSwap ? `<button class="spread-swap-btn" type="button">${ICONS.swap} Swap L ↔ R</button>` : ''}
           </div>
         </div>
         <div class="open-book"></div>
       `;
+
+      if (canView) {
+        block.querySelector('.spread-view-btn').addEventListener('click', () => {
+          openReader(spreadIdx, 'double');
+        });
+      }
 
       if (canDeleteSpread) {
         block.querySelector('.spread-del-btn').addEventListener('click', async () => {
@@ -694,6 +705,7 @@
         <span class="slot-page-caption">${escapeHtml(page.note || (isBlank ? 'White page' : `Page ${pNum}`))}</span>
         <div class="slot-footer-actions">
           <button class="drag-grip" type="button" aria-label="Drag Page ${pNum}" title="Drag to move">${ICONS.grip}</button>
+          <button class="mini-btn btn-view-page" type="button" aria-label="View Page ${pNum}" title="View full screen">${ICONS.eye}</button>
           <button class="mini-btn accent btn-arr" type="button">Arrange</button>
         </div>
       </div>
@@ -721,6 +733,9 @@
         return;
       }
       onPageTap(page.id);
+    });
+    el.querySelector('.btn-view-page').addEventListener('click', () => {
+      openReader(Math.max(0, (pNum || 1) - 1), 'single');
     });
     el.querySelector('.btn-arr').addEventListener('click', () => openArrangeModal(page.id));
     return el;
@@ -1840,7 +1855,7 @@
     }
   }
 
-  function openReader() {
+  function openReader(startIndex = 0, preferredViewMode = null) {
     const doc = state.activeDoc;
     if (!doc) return;
     const actual = (doc.pages || []).filter(Boolean);
@@ -1850,12 +1865,14 @@
     }
     disconnectReaderObserver();
     state.readerSource = 'doc';
-    state.readerViewMode = doc.mode === 'book' ? 'double' : 'single';
+    state.readerViewMode = (preferredViewMode === 'single' || preferredViewMode === 'double')
+      ? preferredViewMode
+      : (doc.mode === 'book' ? 'double' : 'single');
     state.readerDirection = 'horizontal';
     state.readerCoverOnRight = Boolean(doc.coverOnRight);
     state.readerSplitWide = true;
     state.readerZoom = 1;
-    state.readerIndex = 0;
+    state.readerIndex = Math.max(0, Number(startIndex) || 0);
 
     $('modal-reader').classList.remove('hidden');
     renderReader();
@@ -2525,7 +2542,7 @@
       state.activeDoc.title = e.target.value.trim() || 'Untitled Scan';
       await persistActiveDoc();
     });
-    $('btn-reader').addEventListener('click', openReader);
+    $('btn-reader').addEventListener('click', () => openReader());
     $('btn-export-open').addEventListener('click', openExportModal);
 
     // Mode switch & cover checkbox
@@ -2745,6 +2762,14 @@
       await persistActiveDoc();
       renderWorkspace();
       toast('Blank page inserted after');
+    });
+    $('btn-arr-view').addEventListener('click', () => {
+      const doc = state.activeDoc;
+      if (!doc || !state.arrangePageId) return;
+      const pMap = BM.getPageNumberMap(doc.pages || []);
+      const pNum = pMap.get(state.arrangePageId) || 1;
+      $('modal-arrange').classList.add('hidden');
+      openReader(Math.max(0, pNum - 1), 'single');
     });
     $('btn-arr-edit').addEventListener('click', () => {
       $('modal-arrange').classList.add('hidden');

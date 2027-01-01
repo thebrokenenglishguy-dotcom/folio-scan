@@ -845,11 +845,13 @@ button, input, select {
 .mini-btn-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 
 .mini-btn-row .btn-arr {
   flex: 1;
+  min-width: 62px;
 }
 
 .mini-btn {
@@ -912,28 +914,50 @@ button, input, select {
   font-variant-numeric: tabular-nums;
 }
 
-.spread-swap-btn {
+.spread-swap-btn,
+.spread-view-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
+  gap: 4px;
+  padding: 4px 9px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
   color: var(--ink);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.spread-swap-btn:hover {
+.spread-view-btn {
+  color: var(--accent);
+  border-color: rgba(200, 90, 23, 0.28);
+  background: var(--accent-soft);
+}
+
+.spread-swap-btn:hover,
+.spread-view-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.spread-swap-btn .icon {
-  width: 14px;
-  height: 14px;
+.spread-swap-btn .icon,
+.spread-view-btn .icon {
+  width: 13px;
+  height: 13px;
+}
+
+.btn-reader-pill {
+  gap: 5px;
+  padding: 6px 10px;
+  min-height: 36px;
+  font-size: 0.8rem;
+}
+
+.btn-reader-pill .icon {
+  width: 16px;
+  height: 16px;
 }
 
 .open-book {
