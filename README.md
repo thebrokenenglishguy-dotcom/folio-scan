@@ -24,6 +24,11 @@ A mobile-first **Document & Book Scanner** built as both an **Android APK** (`co
    - Export as **Single Pages (1 per sheet)** or **Book Spreads (2-up Landscape Left + Right)** with A4 / US Letter / Fit sizing, quality control, and outer-corner page numbers.
    - In the Android APK, PDFs save straight to **`Downloads/FolioScan/`** and open the native Android **Share** sheet (WhatsApp, Drive, Gmail, Print).
 
+4. **PDF Book Reader (Offline — 1-Page & 2-Page Horizontal Spreads)**
+   - Open any PDF from your device or via Android **Open with FolioScan** (`ACTION_VIEW`) using offline vendored PDF.js (`public/vendor/`).
+   - Automatically detects **2-page-in-1 horizontal book PDFs** and opens them intact as facing spreads.
+   - Toggle directly in the View / Reader section between **Single Page** (with optional **Split 2-up** Left → Right reading) and **Double Page** view, plus **Horizontal** flip or **Vertical** continuous scroll, zoom (`75%–250%`), and page scrubber.
+
 ## Configuration
 
 - **GitHub Repository:** `thebrokenenglishguy-dotcom/folio-scan`

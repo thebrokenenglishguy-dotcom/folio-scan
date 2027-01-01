@@ -1,13 +1,16 @@
-const CACHE_NAME = 'folioscan-v5';
+const CACHE_NAME = 'folioscan-v6';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/manifest.json',
+  '/vendor/pdf.min.js',
+  '/vendor/pdf.worker.min.js',
   '/js/book-model.js',
   '/js/storage.js',
   '/js/image-processor.js',
   '/js/pdf-export.js',
+  '/js/pdf-viewer.js',
   '/js/update-checker.js',
   '/js/app.js',
   '/assets/icon-192.png',

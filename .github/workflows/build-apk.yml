@@ -38,25 +38,26 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.1.2.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.0.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FolioScan-APK
-          path: FolioScan-v1.1.2.apk
+          path: FolioScan-v1.2.0.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: FolioScan Android APK (Latest — v1.1.2)
+          name: FolioScan Android APK (Latest — v1.2.0)
           body: |
-            Latest installable Android APK for **FolioScan v1.1.2** (`com.thebrokenenglishguy.folioscan`).
+            Latest installable Android APK for **FolioScan v1.2.0** (`com.thebrokenenglishguy.folioscan`).
 
-            **What's new in v1.1.2:**
-            - **Reliable Native Update Checker:** Checks Firestore `app_config/update` directly via native Android networking on launch AND every time you reopen the app (bypasses WebView cache/CORS issues).
-            - **Version Footer & Manual Check:** Shows `FolioScan v1.1.2` and a **Check for updates** button on the Home screen.
-            - **Book Mode Contrast Fix:** Fixed dark subtitle text on the **Book Mode** card.
-            - Includes the new gold-and-navy crown logo, touch drag-and-drop, and Blank Spreads.
-          files: FolioScan-v1.1.2.apk
+            **What's new in v1.2.0:**
+            - **Open PDF Book Reader (Offline):** Open any PDF from your device (or via Android **Open with FolioScan**). Powered by offline vendored PDF.js — zero internet required.
+            - **2-Page Horizontal Book Spread Detection:** Automatically detects landscape PDFs containing two pages side-by-side and displays them intact as real open-book spreads.
+            - **Single / Double Page View Toggle:** Switch anytime inside the View / Reader section between **Single Page** view (with **Split 2-up** toggle to read Left & Right halves one by one!) and **Double Page** book spread view (with **Cover right** option for portrait PDFs and scanned docs).
+            - **Horizontal / Vertical Reading Toggle:** Flip pages horizontally (swipe / Previous & Next / scrubber) or scroll smoothly vertically through the whole book.
+            - **Zoom Controls & Offline Library:** Zoom in/out (`75%–250%`) on wide spreads, and reopen saved PDFs directly from **Your Scans & PDFs**.
+          files: FolioScan-v1.2.0.apk

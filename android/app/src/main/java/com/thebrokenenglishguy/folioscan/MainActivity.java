@@ -10,11 +10,13 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
@@ -35,6 +37,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,6 +55,7 @@ public class MainActivity extends Activity {
 
     private static final String VIRTUAL_HOST = "appassets.androidplatform.net";
     private static final String START_URL = "https://" + VIRTUAL_HOST + "/index.html";
+    private static final String PENDING_PDF_PATH = "/__pending_pdf__.pdf";
     private static final String UPDATE_DOC_URL =
             "https://firestore.googleapis.com/v1/projects/folio-scan-9f6b0/databases/(default)/documents/app_config/update";
     private static final long UPDATE_CHECK_COOLDOWN_MS = 30_000L;
@@ -65,13 +69,17 @@ public class MainActivity extends Activity {
     private AlertDialog updateDialog;
     private long lastUpdateCheckMs = 0L;
     private boolean checkingUpdate = false;
+    private volatile File pendingPdfFile;
+    private volatile String pendingPdfName;
 
     private static final Map<String, String> MIME_MAP = new HashMap<>();
     static {
         MIME_MAP.put("html", "text/html");
         MIME_MAP.put("css", "text/css");
         MIME_MAP.put("js", "application/javascript");
+        MIME_MAP.put("mjs", "application/javascript");
         MIME_MAP.put("json", "application/json");
+        MIME_MAP.put("pdf", "application/pdf");
         MIME_MAP.put("png", "image/png");
         MIME_MAP.put("jpg", "image/jpeg");
         MIME_MAP.put("jpeg", "image/jpeg");
@@ -109,6 +117,15 @@ public class MainActivity extends Activity {
                     String path = url.getPath();
                     if (path == null || path.isEmpty() || "/".equals(path)) {
                         path = "/index.html";
+                    }
+                    if (PENDING_PDF_PATH.equals(path)) {
+                        File pdf = pendingPdfFile;
+                        if (pdf != null && pdf.exists()) {
+                            try {
+                                return new WebResourceResponse("application/pdf", null, new FileInputStream(pdf));
+                            } catch (IOException ignored) {}
+                        }
+                        return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", new HashMap<>(), null);
                     }
                     String assetPath = "www" + path;
                     try {
@@ -168,6 +185,32 @@ public class MainActivity extends Activity {
                     return launchCameraIntent();
                 }
 
+                String[] acceptTypes = params.getAcceptTypes();
+                boolean wantsPdf = false;
+                boolean wantsImage = false;
+                if (acceptTypes != null) {
+                    for (String t : acceptTypes) {
+                        if (t == null) continue;
+                        String low = t.toLowerCase();
+                        if (low.contains("pdf")) wantsPdf = true;
+                        if (low.contains("image")) wantsImage = true;
+                    }
+                }
+
+                if (wantsPdf && !wantsImage) {
+                    Intent pdfIntent = new Intent(Intent.ACTION_GET_CONTENT);
+                    pdfIntent.addCategory(Intent.CATEGORY_OPENABLE);
+                    pdfIntent.setType("application/pdf");
+                    Intent chooser = Intent.createChooser(pdfIntent, "Open PDF Book");
+                    try {
+                        startActivityForResult(chooser, REQ_FILE_CHOOSER);
+                        return true;
+                    } catch (Exception e) {
+                        filePathCallback = null;
+                        return false;
+                    }
+                }
+
                 Intent pickIntent = new Intent(Intent.ACTION_GET_CONTENT);
                 pickIntent.addCategory(Intent.CATEGORY_OPENABLE);
                 pickIntent.setType("image/*");
@@ -189,8 +232,70 @@ public class MainActivity extends Activity {
             }
         });
 
-        // Pre-warm camera permission? Only ask when user opens scanner for great UX.
+        handleIncomingPdfIntent(getIntent(), true);
         webView.loadUrl(START_URL);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingPdfIntent(intent, true);
+    }
+
+    private void handleIncomingPdfIntent(Intent intent, boolean notifyWebView) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        Uri uri = intent.getData();
+        if (uri == null) return;
+
+        new Thread(() -> {
+            try {
+                File dir = new File(getCacheDir(), "incoming");
+                if (!dir.exists() && !dir.mkdirs()) return;
+                File dest = new File(dir, "pending.pdf");
+                try (InputStream is = getContentResolver().openInputStream(uri);
+                     OutputStream os = new FileOutputStream(dest)) {
+                    if (is == null) return;
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) >= 0) {
+                        os.write(buf, 0, n);
+                    }
+                }
+                String displayName = queryDisplayName(uri);
+                if (displayName == null || displayName.trim().isEmpty()) {
+                    displayName = "Opened Book.pdf";
+                }
+                pendingPdfFile = dest;
+                pendingPdfName = displayName;
+                if (notifyWebView && webView != null) {
+                    runOnUiThread(() -> webView.evaluateJavascript(
+                            "if (window.__folioCheckPendingPdf) window.__folioCheckPendingPdf();",
+                            null
+                    ));
+                }
+            } catch (Exception e) {
+                runOnUiThread(() ->
+                        Toast.makeText(MainActivity.this, "Could not open PDF file.", Toast.LENGTH_SHORT).show()
+                );
+            }
+        }).start();
+    }
+
+    private String queryDisplayName(Uri uri) {
+        Cursor cursor = null;
+        try {
+            cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return cursor.getString(idx);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        String last = uri.getLastPathSegment();
+        return last != null ? last : "Document.pdf";
     }
 
     private String guessMime(String path) {
@@ -497,6 +602,13 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean isAndroidApp() {
             return true;
+        }
+
+        @JavascriptInterface
+        public String getPendingPdfName() {
+            String name = pendingPdfName;
+            pendingPdfName = null;
+            return name == null ? "" : name;
         }
 
         @JavascriptInterface
