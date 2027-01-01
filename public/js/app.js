@@ -41,9 +41,15 @@
     // Arrange modal
     arrangePageId: null,
     arrangeTab: 'relative',
-    arrangeSide: 'left',
+    arrangeSide: 'insert-before',
+    arrangeSlotMode: 'shift',
     // Tap-to-swap mode
     swapSourceId: null,
+    // Performance caches
+    thumbCache: new Map(),
+    thumbWarming: false,
+    persistTimer: null,
+    persistDirty: false,
     // Editor modal
     editorPageId: null,
     editorFilter: 'original',
@@ -142,13 +148,92 @@
     window.scrollTo(0, 0);
   }
 
+  function getPageThumb(page) {
+    if (!page || page.type === 'blank') return '';
+    if (page.thumbDataUrl) return page.thumbDataUrl;
+    const cached = state.thumbCache.get(page.id);
+    if (cached && cached.srcLen === (page.displayDataUrl || '').length) {
+      return cached.thumb;
+    }
+    return page.displayDataUrl || '';
+  }
+
+  function scheduleThumbWarmup(doc) {
+    if (!doc || state.thumbWarming || typeof Img.makeThumbnail !== 'function') return;
+    const pending = (doc.pages || []).filter(
+      (p) => p && p.type !== 'blank' && !p.thumbDataUrl && p.displayDataUrl
+    );
+    if (!pending.length) return;
+    state.thumbWarming = true;
+    const runNext = async (idx) => {
+      try {
+        if (!state.activeDoc || state.activeDoc.id !== doc.id || idx >= pending.length) {
+          state.thumbWarming = false;
+          if (state.persistDirty) schedulePersistActiveDoc();
+          return;
+        }
+        const pg = pending[idx];
+        const srcLen = (pg.displayDataUrl || '').length;
+        const thumb = await Img.makeThumbnail(pg.displayDataUrl, 420, 0.72);
+        if (thumb && pg.displayDataUrl && pg.displayDataUrl.length === srcLen) {
+          pg.thumbDataUrl = thumb;
+          state.thumbCache.set(pg.id, { srcLen, thumb });
+          state.persistDirty = true;
+          // Swap in-place so we don't re-render the whole page!
+          document.querySelectorAll(`img[data-thumb-page-id="${pg.id}"]`).forEach((imgEl) => {
+            if (imgEl.src !== thumb) imgEl.src = thumb;
+          });
+        }
+      } catch (_) {}
+      setTimeout(() => runNext(idx + 1), 32);
+    };
+    setTimeout(() => runNext(0), 120);
+  }
+
   async function persistActiveDoc() {
     if (!state.activeDoc) return;
+    if (state.persistTimer) {
+      clearTimeout(state.persistTimer);
+      state.persistTimer = null;
+    }
+    state.persistDirty = false;
     await Store.saveDoc(state.activeDoc);
     const idx = state.docs.findIndex((d) => d.id === state.activeDoc.id);
     if (idx >= 0) state.docs[idx] = state.activeDoc;
     else state.docs.unshift(state.activeDoc);
   }
+
+  function schedulePersistActiveDoc(delayMs = 260) {
+    if (!state.activeDoc) return;
+    state.persistDirty = true;
+    const idx = state.docs.findIndex((d) => d.id === state.activeDoc.id);
+    if (idx >= 0) state.docs[idx] = state.activeDoc;
+    else state.docs.unshift(state.activeDoc);
+    if (state.persistTimer) clearTimeout(state.persistTimer);
+    state.persistTimer = setTimeout(() => {
+      state.persistTimer = null;
+      if (state.persistDirty && state.activeDoc) {
+        persistActiveDoc().catch((err) => console.warn('Background save failed:', err));
+      }
+    }, delayMs);
+  }
+
+  async function flushPersistActiveDoc() {
+    if (state.persistTimer || state.persistDirty) {
+      await persistActiveDoc();
+    }
+  }
+
+  window.addEventListener('pagehide', () => {
+    if (state.persistDirty && state.activeDoc) {
+      Store.saveDoc(state.activeDoc).catch(() => {});
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && state.persistDirty && state.activeDoc) {
+      Store.saveDoc(state.activeDoc).catch(() => {});
+    }
+  });
 
   /* ----------------------------------------------------------------
      Library View
@@ -264,10 +349,10 @@
         const firstFilled = spreads.find((s) => (s.left && s.left.displayDataUrl) || (s.right && s.right.displayDataUrl));
         if (firstFilled) {
           const leftHtml = firstFilled.left && firstFilled.left.displayDataUrl
-            ? `<img src="${firstFilled.left.displayDataUrl}" alt="">`
+            ? `<img src="${getPageThumb(firstFilled.left)}" data-thumb-page-id="${firstFilled.left.id}" decoding="async" loading="lazy" alt="">`
             : '<div class="thumb-blank"></div>';
           const rightHtml = firstFilled.right && firstFilled.right.displayDataUrl
-            ? `<img src="${firstFilled.right.displayDataUrl}" alt="">`
+            ? `<img src="${getPageThumb(firstFilled.right)}" data-thumb-page-id="${firstFilled.right.id}" decoding="async" loading="lazy" alt="">`
             : '<div class="thumb-blank"></div>';
           thumbHtml = `<div class="doc-thumb-spread">${leftHtml}${rightHtml}</div>`;
         } else {
@@ -276,7 +361,7 @@
       } else {
         const firstImg = actualPages.find((p) => p.displayDataUrl);
         thumbHtml = firstImg
-          ? `<img src="${firstImg.displayDataUrl}" alt="">`
+          ? `<img src="${getPageThumb(firstImg)}" data-thumb-page-id="${firstImg.id}" decoding="async" loading="lazy" alt="">`
           : '<div class="page-blank-face">Empty Scan</div>';
       }
 
@@ -467,6 +552,7 @@
   function renderSingleStack(doc, container) {
     container.innerHTML = '';
     const pages = BM.compactPagesOnly(doc.pages || []);
+    const frag = document.createDocumentFragment();
     pages.forEach((page, idx) => {
       const isSwapSrc = state.swapSourceId === page.id;
       const isSwapTgt = state.swapSourceId && !isSwapSrc;
@@ -481,7 +567,7 @@
 
       const mediaHtml = isBlank
         ? '<div class="page-blank-face">White Page<small>Tap or drop photo</small></div>'
-        : `<img src="${page.displayDataUrl}" alt="Page ${idx + 1}" draggable="false">`;
+        : `<img src="${getPageThumb(page)}" data-thumb-page-id="${page.id}" decoding="async" loading="lazy" alt="Page ${idx + 1}" draggable="false">`;
 
       const delBtnHtml = isBlank
         ? `<button class="blank-del-btn" type="button" aria-label="Delete blank page" title="Delete blank page">${ICONS.close}</button>`
@@ -510,11 +596,11 @@
       attachDraggable(card, mediaEl, gripEl, page, idx);
 
       if (isBlank) {
-        card.querySelector('.blank-del-btn').addEventListener('click', async (e) => {
+        card.querySelector('.blank-del-btn').addEventListener('click', (e) => {
           e.stopPropagation();
           doc.pages = BM.removePageById(doc.pages, page.id, 'single');
-          await persistActiveDoc();
           renderWorkspace();
+          schedulePersistActiveDoc();
           toast('Blank page removed');
         });
       }
@@ -528,21 +614,23 @@
         }
         onPageTap(page.id);
       });
-      card.querySelector('.btn-up').addEventListener('click', async () => {
+      card.querySelector('.btn-up').addEventListener('click', () => {
         doc.pages = BM.moveSinglePage(doc.pages, page.id, -1);
-        await persistActiveDoc();
         renderWorkspace();
+        schedulePersistActiveDoc();
       });
-      card.querySelector('.btn-dn').addEventListener('click', async () => {
+      card.querySelector('.btn-dn').addEventListener('click', () => {
         doc.pages = BM.moveSinglePage(doc.pages, page.id, 1);
-        await persistActiveDoc();
         renderWorkspace();
+        schedulePersistActiveDoc();
       });
       card.querySelector('.btn-view-page').addEventListener('click', () => openReader(idx, 'single'));
       card.querySelector('.btn-arr').addEventListener('click', () => openArrangeModal(page.id));
 
-      container.appendChild(card);
+      frag.appendChild(card);
     });
+    container.appendChild(frag);
+    scheduleThumbWarmup(doc);
   }
 
   function isSlotEmptyOrBlank(page) {
@@ -553,6 +641,7 @@
     container.innerHTML = '';
     const spreads = BM.buildSpreads(doc.pages || [], doc.coverOnRight);
     const pMap = BM.getPageNumberMap(doc.pages || []);
+    const frag = document.createDocumentFragment();
 
     spreads.forEach((sp, spreadIdx) => {
       const block = document.createElement('section');
@@ -585,19 +674,19 @@
       }
 
       if (canDeleteSpread) {
-        block.querySelector('.spread-del-btn').addEventListener('click', async () => {
+        block.querySelector('.spread-del-btn').addEventListener('click', () => {
           doc.pages = BM.removeSpread(doc.pages, sp.leftIndex);
-          await persistActiveDoc();
           renderWorkspace();
+          schedulePersistActiveDoc();
           toast(`Removed empty Spread ${sp.spreadNumber}`);
         });
       }
 
       if (canSwap) {
-        block.querySelector('.spread-swap-btn').addEventListener('click', async () => {
+        block.querySelector('.spread-swap-btn').addEventListener('click', () => {
           doc.pages = BM.swapSlots(doc.pages, sp.leftIndex, sp.rightIndex);
-          await persistActiveDoc();
           renderWorkspace();
+          schedulePersistActiveDoc();
           toast(`Swapped Left ↔ Right on Spread ${sp.spreadNumber}`);
         });
       }
@@ -611,7 +700,7 @@
       bookEl.appendChild(spine);
 
       bookEl.appendChild(createBookSlotEl(doc, sp.right, sp.rightIndex, 'right', false, pMap, bothBlankOrEmpty && spreads.length > 1));
-      container.appendChild(block);
+      frag.appendChild(block);
     });
 
     // Quick add spread buttons at the bottom of Book Mode
@@ -631,10 +720,10 @@
     blankSpreadBtn.className = 'btn btn-secondary';
     blankSpreadBtn.type = 'button';
     blankSpreadBtn.innerHTML = `${ICONS.plus} Blank Spread`;
-    blankSpreadBtn.addEventListener('click', async () => {
+    blankSpreadBtn.addEventListener('click', () => {
       doc.pages = BM.addBlankSpread(doc.pages, doc.coverOnRight);
-      await persistActiveDoc();
       renderWorkspace();
+      schedulePersistActiveDoc();
       const blocks = $('book-spreads').querySelectorAll('.spread-block');
       if (blocks.length) blocks[blocks.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
       toast('White blank spread added — drag photos onto it!');
@@ -642,7 +731,9 @@
 
     addRow.appendChild(scanSpreadBtn);
     addRow.appendChild(blankSpreadBtn);
-    container.appendChild(addRow);
+    frag.appendChild(addRow);
+    container.appendChild(frag);
+    scheduleThumbWarmup(doc);
   }
 
   function createBookSlotEl(doc, page, slotIndex, side, isCoverLeft, pMap, canDeleteSpread) {
@@ -670,15 +761,15 @@
           <small>${hintText}</small>
         </button>
       `;
-      el.querySelector('.slot-empty').addEventListener('click', async () => {
+      el.querySelector('.slot-empty').addEventListener('click', () => {
         if (dragState.suppressClick) return;
         if (state.swapSourceId) {
           const srcIdx = doc.pages.findIndex((p) => p && p.id === state.swapSourceId);
           if (srcIdx >= 0) {
             doc.pages = BM.swapSlots(doc.pages, srcIdx, slotIndex);
             state.swapSourceId = null;
-            await persistActiveDoc();
             renderWorkspace();
+            schedulePersistActiveDoc();
             toast(`Moved to Spread ${spMeta.spreadNumber} · ${sideLabel}`);
           }
           return;
@@ -695,7 +786,7 @@
 
     const mediaHtml = isBlank
       ? '<div class="page-blank-face">White Page<small>Tap or drop photo</small></div>'
-      : `<img src="${page.displayDataUrl}" alt="Page ${pNum} (${sideLabel})" draggable="false">`;
+      : `<img src="${getPageThumb(page)}" data-thumb-page-id="${page.id}" decoding="async" loading="lazy" alt="Page ${pNum} (${sideLabel})" draggable="false">`;
 
     const delBtnHtml = isBlank
       ? `<button class="blank-del-btn" type="button" aria-label="Delete blank page" title="Delete blank page">${ICONS.close}</button>`
@@ -722,11 +813,11 @@
     attachDraggable(el, mediaEl, gripEl, page, slotIndex);
 
     if (isBlank) {
-      el.querySelector('.blank-del-btn').addEventListener('click', async (e) => {
+      el.querySelector('.blank-del-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         doc.pages = BM.removePageById(doc.pages, page.id, 'book');
-        await persistActiveDoc();
         renderWorkspace();
+        schedulePersistActiveDoc();
         toast('Blank page removed');
       });
     }
@@ -836,7 +927,7 @@
     if (page.type === 'blank' || !page.displayDataUrl) {
       g.innerHTML = '<span class="ghost-blank">Blank Page</span>';
     } else {
-      g.innerHTML = `<img src="${page.displayDataUrl}" alt="">`;
+      g.innerHTML = `<img src="${getPageThumb(page)}" decoding="async" alt="">`;
     }
     g.style.left = `${x}px`;
     g.style.top = `${y}px`;
@@ -885,50 +976,63 @@
   }
 
   function updateDragTarget(clientX, clientY) {
-    clearDropIndicators();
-    dragState.targetEl = null;
-    dragState.placement = null;
-
     if (!dragState.ghost) return;
     const elUnder = document.elementFromPoint(clientX, clientY);
     const zone = elUnder ? elUnder.closest('.drop-target-zone') : null;
-    if (!zone) return;
+    if (!zone) {
+      if (dragState.targetEl) {
+        clearDropIndicators();
+        dragState.targetEl = null;
+        dragState.placement = null;
+      }
+      return;
+    }
 
     const tgtSlot = Number(zone.dataset.slotIndex);
     const tgtId = zone.dataset.pageId || '';
-    if (tgtId && tgtId === dragState.sourceId) return;
-    if (!tgtId && tgtSlot === dragState.sourceSlot) return;
+    if ((tgtId && tgtId === dragState.sourceId) || (!tgtId && tgtSlot === dragState.sourceSlot)) {
+      if (dragState.targetEl) {
+        clearDropIndicators();
+        dragState.targetEl = null;
+        dragState.placement = null;
+      }
+      return;
+    }
 
     const isBlank = zone.dataset.isBlank === 'true';
     const rect = zone.getBoundingClientRect();
     const relX = (clientX - rect.left) / Math.max(1, rect.width);
 
-    const indicator = document.createElement('div');
-    indicator.className = 'drop-indicator';
-
+    let nextPlacement = 'swap';
     let label = 'Swap ↔';
+    let edgeClass = '';
     if (isBlank) {
-      dragState.placement = 'move-blank';
+      nextPlacement = 'move-blank';
       label = 'Drop here';
     } else if (relX < 0.28) {
-      dragState.placement = 'left';
-      indicator.classList.add('edge-left');
-      label = state.activeDoc && state.activeDoc.mode === 'book' ? 'Place LEFT' : 'Before';
+      nextPlacement = 'left';
+      edgeClass = 'edge-left';
+      label = state.activeDoc && state.activeDoc.mode === 'book' ? 'Place LEFT' : 'Insert Before';
     } else if (relX > 0.72) {
-      dragState.placement = 'right';
-      indicator.classList.add('edge-right');
-      label = state.activeDoc && state.activeDoc.mode === 'book' ? 'Place RIGHT' : 'After';
-    } else {
-      dragState.placement = 'swap';
-      label = 'Swap ↔';
+      nextPlacement = 'right';
+      edgeClass = 'edge-right';
+      label = state.activeDoc && state.activeDoc.mode === 'book' ? 'Place RIGHT' : 'Insert After';
     }
 
+    if (dragState.targetEl === zone && dragState.placement === nextPlacement) {
+      return;
+    }
+
+    clearDropIndicators();
+    const indicator = document.createElement('div');
+    indicator.className = 'drop-indicator' + (edgeClass ? ` ${edgeClass}` : '');
     indicator.innerHTML = `<span class="drop-pill">${label}</span>`;
     zone.appendChild(indicator);
     dragState.targetEl = zone;
+    dragState.placement = nextPlacement;
   }
 
-  async function finishDrag() {
+  function finishDrag() {
     clearTimeout(dragState.holdTimer);
     dragState.holdTimer = null;
     if (!dragState.active) return;
@@ -970,12 +1074,12 @@
     } else {
       if (tgtId) {
         doc.pages = BM.reorderSingle(doc.pages, sourceId, tgtId, placement === 'move-blank' ? 'swap' : placement);
-        toast(placement === 'swap' || placement === 'move-blank' ? 'Pages swapped' : 'Page moved');
+        toast(placement === 'swap' || placement === 'move-blank' ? 'Pages swapped' : 'Inserted & shifted');
       }
     }
 
-    await persistActiveDoc();
     renderWorkspace();
+    schedulePersistActiveDoc();
   }
 
   function cancelDragHold() {
@@ -1274,19 +1378,21 @@
 
     // Render horizontal filmstrip
     strip.innerHTML = '';
+    const stripFrag = document.createDocumentFragment();
     entries.forEach((entry, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'cam-strip-thumb' + (idx === state.camTrayIndex ? ' active' : '');
       btn.innerHTML = (entry.page.type === 'blank' || !entry.page.displayDataUrl)
         ? `<div class="cam-strip-blank">Blank</div><span class="cam-strip-num">P.${entry.pageNum}</span>`
-        : `<img src="${entry.page.displayDataUrl}" alt="Page ${entry.pageNum}"><span class="cam-strip-num">P.${entry.pageNum}</span>`;
+        : `<img src="${getPageThumb(entry.page)}" data-thumb-page-id="${entry.page.id}" decoding="async" loading="lazy" alt="Page ${entry.pageNum}"><span class="cam-strip-num">P.${entry.pageNum}</span>`;
       btn.addEventListener('click', () => {
         state.camTrayIndex = idx;
         renderCamTray();
       });
-      strip.appendChild(btn);
+      stripFrag.appendChild(btn);
     });
+    strip.appendChild(stripFrag);
     const activeThumb = strip.children[state.camTrayIndex];
     if (activeThumb && activeThumb.scrollIntoView) {
       activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
@@ -1295,6 +1401,7 @@
     // Render grid overview if active
     if (state.camTrayGrid) {
       grid.innerHTML = '';
+      const gridFrag = document.createDocumentFragment();
       entries.forEach((entry, idx) => {
         const card = document.createElement('button');
         card.type = 'button';
@@ -1305,14 +1412,15 @@
           : `P.${entry.pageNum}`;
         card.innerHTML = (entry.page.type === 'blank' || !entry.page.displayDataUrl)
           ? `<div class="cam-strip-blank">Blank Page</div>${latestTag}<span class="cam-thumb-label">${lbl}</span>`
-          : `<img src="${entry.page.displayDataUrl}" alt="Page ${entry.pageNum}">${latestTag}<span class="cam-thumb-label">${lbl}</span>`;
+          : `<img src="${getPageThumb(entry.page)}" data-thumb-page-id="${entry.page.id}" decoding="async" loading="lazy" alt="Page ${entry.pageNum}">${latestTag}<span class="cam-thumb-label">${lbl}</span>`;
         card.addEventListener('click', () => {
           state.camTrayIndex = idx;
           state.camTrayGrid = false;
           renderCamTray();
         });
-        grid.appendChild(card);
+        gridFrag.appendChild(card);
       });
+      grid.appendChild(gridFrag);
     }
   }
 
@@ -1653,12 +1761,12 @@
     const appliedQuad = (state.pendingAutoCrop && state.pendingShotQuad)
       ? getActivePreviewQuadRotated()
       : null;
-    const displayDataUrl = await Img.processPage(state.pendingShotRaw, {
+    const { displayDataUrl, thumbDataUrl } = await Img.processPageWithThumb(state.pendingShotRaw, {
       filter: state.pendingShotFilter,
       rotation: state.pendingShotRotation,
       quad: appliedQuad,
-      maxDim: 2000
-    }, 0.90);
+      maxDim: 1800
+    }, 0.86);
 
     if (state.retakePageId) {
       const targetId = state.retakePageId;
@@ -1669,12 +1777,13 @@
         target.type = 'image';
         target.rawDataUrl = state.pendingShotRaw;
         target.displayDataUrl = displayDataUrl;
+        target.thumbDataUrl = thumbDataUrl;
         target.filter = state.pendingShotFilter;
         target.rotation = state.pendingShotRotation;
         target.quad = appliedQuad;
         target.crop = { top: 0, bottom: 0, left: 0, right: 0 };
       }
-      await persistActiveDoc();
+      schedulePersistActiveDoc(150);
       state.retakePageId = null;
       state.retakeFromTray = false;
       state.savedCamTargetSlot = null;
@@ -1686,7 +1795,6 @@
         const updatedIdx = updatedEntries.findIndex((e) => e.page.id === targetId);
         returnToLiveCamera();
         if (!keepGoing) {
-          // "Keep & Review" returns directly to the Captured Photos Reviewer on that updated page
           openCamTray(updatedIdx >= 0 ? updatedIdx : updatedEntries.length - 1);
         }
         return;
@@ -1706,13 +1814,14 @@
       crop: { top: 0, bottom: 0, left: 0, right: 0 },
       rawDataUrl: state.pendingShotRaw,
       displayDataUrl,
+      thumbDataUrl,
       createdAt: Date.now()
     };
 
     if (doc.mode === 'book') {
       const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, state.camTargetSlot);
       doc.pages = BM.insertAtSlot(doc.pages, newPage, meta.slotIndex, doc.coverOnRight);
-      state.camTargetSlot = meta.slotIndex + 1; // Auto-advance Left -> Right -> Next Spread Left!
+      state.camTargetSlot = meta.slotIndex + 1;
       toast(`Saved to Spread ${meta.spreadNumber} · ${meta.side.toUpperCase()}`);
     } else {
       doc.pages = BM.insertAtSlot(doc.pages, newPage, null, false);
@@ -1720,7 +1829,7 @@
     }
 
     state.camSessionCount += 1;
-    await persistActiveDoc();
+    schedulePersistActiveDoc(180);
 
     if (keepGoing) {
       returnToLiveCamera();
@@ -1739,22 +1848,24 @@
     const activeFilter = getStickyFilter(doc);
 
     if (retakeId) {
-      const raw = await Img.fileToDataUrl(arr[0], 2200, 0.92);
+      const raw = await Img.fileToDataUrl(arr[0], 1920, 0.88);
       if (!$('modal-camera').classList.contains('hidden')) {
         await showShotReview(raw);
       } else {
         const page = (doc.pages || []).find((p) => p && p.id === retakeId);
         if (page) {
           const detected = await Img.detectDocumentQuad(raw).catch(() => null);
+          const processed = await Img.processPageWithThumb(raw, { filter: activeFilter, quad: detected, maxDim: 1800 }, 0.86);
           page.type = 'image';
           page.rawDataUrl = raw;
           page.quad = detected;
-          page.displayDataUrl = await Img.processPage(raw, { filter: activeFilter, quad: detected, maxDim: 2000 }, 0.90);
+          page.displayDataUrl = processed.displayDataUrl;
+          page.thumbDataUrl = processed.thumbDataUrl;
           page.filter = activeFilter;
           page.rotation = 0;
           page.crop = { top: 0, bottom: 0, left: 0, right: 0 };
-          await persistActiveDoc();
           renderWorkspace();
+          schedulePersistActiveDoc(150);
           toast(detected ? 'Photo replaced & auto-straightened' : 'Photo replaced');
         }
       }
@@ -1764,17 +1875,23 @@
 
     // If camera modal is open and single photo chosen, show review step
     if (!$('modal-camera').classList.contains('hidden') && arr.length === 1) {
-      const raw = await Img.fileToDataUrl(arr[0], 2200, 0.92);
+      const raw = await Img.fileToDataUrl(arr[0], 1920, 0.88);
       await showShotReview(raw);
       return;
     }
 
-    toast(`Adding ${arr.length} ${arr.length === 1 ? 'photo' : 'photos'}…`);
     let slotCursor = targetSlot;
-    for (const file of arr) {
-      const raw = await Img.fileToDataUrl(file, 2200, 0.92);
+    for (let i = 0; i < arr.length; i++) {
+      const file = arr[i];
+      if (arr.length > 1) toast(`Adding photo ${i + 1} / ${arr.length}…`);
+      else toast('Adding photo…');
+      const raw = await Img.fileToDataUrl(file, 1920, 0.88);
       const detected = await Img.detectDocumentQuad(raw).catch(() => null);
-      const displayDataUrl = await Img.processPage(raw, { filter: activeFilter, quad: detected, maxDim: 2000 }, 0.90);
+      const { displayDataUrl, thumbDataUrl } = await Img.processPageWithThumb(
+        raw,
+        { filter: activeFilter, quad: detected, maxDim: 1800 },
+        0.86
+      );
       const newPage = {
         id: makeId('pg'),
         type: 'image',
@@ -1785,6 +1902,7 @@
         crop: { top: 0, bottom: 0, left: 0, right: 0 },
         rawDataUrl: raw,
         displayDataUrl,
+        thumbDataUrl,
         createdAt: Date.now()
       };
       if (doc.mode === 'book') {
@@ -1796,8 +1914,8 @@
       }
     }
     state.pendingImportSlot = null;
-    await persistActiveDoc();
     renderWorkspace();
+    schedulePersistActiveDoc(150);
     if (!$('modal-camera').classList.contains('hidden')) {
       updateCameraSlotUI();
     }
@@ -1820,7 +1938,8 @@
 
     state.arrangePageId = pageId;
     state.arrangeTab = 'relative';
-    state.arrangeSide = 'left';
+    state.arrangeSide = 'insert-before';
+    state.arrangeSlotMode = 'shift';
 
     $('arrange-title').textContent = `Arrange Page ${pNum}`;
     $('arrange-page-label').textContent = page.note ? `Page ${pNum} · ${page.note}` : `Page ${pNum}`;
@@ -1833,7 +1952,7 @@
       thumb.removeAttribute('src');
       thumb.alt = 'Blank page';
     } else {
-      thumb.src = page.displayDataUrl;
+      thumb.src = getPageThumb(page);
       thumb.alt = `Page ${pNum}`;
     }
 
@@ -1867,6 +1986,7 @@
 
     updateArrangeTabUI();
     updateArrangeSideUI();
+    updateArrangeSlotModeUI();
     $('btn-arr-edit').classList.toggle('hidden', page.type === 'blank');
     $('btn-arr-retake').classList.toggle('hidden', page.type === 'blank');
 
@@ -1888,6 +2008,20 @@
     updateArrangePreviewNote();
   }
 
+  function updateArrangeSlotModeUI() {
+    const isShift = state.arrangeSlotMode !== 'swap';
+    const shiftBtn = $('btn-slot-mode-shift');
+    const swapBtn = $('btn-slot-mode-swap');
+    const hint = $('arrange-slot-hint');
+    if (shiftBtn) shiftBtn.classList.toggle('active', isShift);
+    if (swapBtn) swapBtn.classList.toggle('active', !isShift);
+    if (hint) {
+      hint.textContent = isShift
+        ? 'Insert & Shift pushes later pages forward automatically so you never have to move them one by one.'
+        : 'Swap Slot trades places directly with whatever is currently in that slot.';
+    }
+  }
+
   function updateArrangePreviewNote() {
     const doc = state.activeDoc;
     const note = $('arrange-preview-note');
@@ -1902,7 +2036,11 @@
     const srcNum = pMap.get(state.arrangePageId);
     const tgtNum = pMap.get(targetId);
 
-    if (state.arrangeSide === 'left') {
+    if (state.arrangeSide === 'insert-before') {
+      note.innerHTML = `Result: <strong>Page ${srcNum}</strong> moves right <strong>BEFORE Page ${tgtNum}</strong> — later pages shift forward automatically!`;
+    } else if (state.arrangeSide === 'insert-after') {
+      note.innerHTML = `Result: <strong>Page ${srcNum}</strong> moves right <strong>AFTER Page ${tgtNum}</strong> — later pages shift forward automatically!`;
+    } else if (state.arrangeSide === 'left') {
       note.innerHTML = `Result: <strong>Page ${srcNum}</strong> will sit on the <strong>LEFT side</strong>, facing <strong>Page ${tgtNum}</strong> on the RIGHT.`;
     } else if (state.arrangeSide === 'right') {
       note.innerHTML = `Result: <strong>Page ${tgtNum}</strong> will sit on the LEFT side, with <strong>Page ${srcNum}</strong> on its <strong>RIGHT side</strong>.`;
@@ -1911,7 +2049,7 @@
     }
   }
 
-  async function applyArrangePlacement() {
+  function applyArrangePlacement() {
     const doc = state.activeDoc;
     if (!doc || !state.arrangePageId) return;
 
@@ -1919,33 +2057,44 @@
       const targetId = $('sel-arrange-target').value;
       if (!targetId) return;
 
-      // Auto-switch to Book Mode when placing Left/Right side-by-side!
-      if (doc.mode !== 'book' && state.arrangeSide !== 'swap') {
-        doc.mode = 'book';
-        doc.coverOnRight = false;
-      }
-
-      if (doc.mode === 'book') {
-        doc.pages = BM.placeRelative(doc.pages, state.arrangePageId, targetId, state.arrangeSide, doc.coverOnRight);
+      if (state.arrangeSide === 'insert-before' || state.arrangeSide === 'insert-after') {
+        const pos = state.arrangeSide === 'insert-after' ? 'after' : 'before';
+        doc.pages = BM.insertAndShiftById(doc.pages, state.arrangePageId, targetId, pos, doc.coverOnRight);
+        toast(`Inserted ${pos} — pages shifted automatically`);
       } else {
-        doc.pages = BM.swapById(doc.pages, state.arrangePageId, targetId);
+        // Auto-switch to Book Mode when placing Left/Right side-by-side!
+        if (doc.mode !== 'book' && state.arrangeSide !== 'swap') {
+          doc.mode = 'book';
+          doc.coverOnRight = false;
+        }
+        if (doc.mode === 'book') {
+          doc.pages = BM.placeRelative(doc.pages, state.arrangePageId, targetId, state.arrangeSide, doc.coverOnRight);
+        } else {
+          doc.pages = BM.swapById(doc.pages, state.arrangePageId, targetId);
+        }
+        toast(
+          state.arrangeSide === 'swap'
+            ? 'Pages swapped'
+            : `Placed on ${state.arrangeSide.toUpperCase()} side`
+        );
       }
-      toast(
-        state.arrangeSide === 'swap'
-          ? 'Pages swapped'
-          : `Placed on ${state.arrangeSide.toUpperCase()} side`
-      );
     } else {
       const spreadNum = Number($('sel-slot-spread').value) || 1;
       const side = $('sel-slot-side').value;
       if (doc.mode !== 'book') doc.mode = 'book';
-      doc.pages = BM.moveToSpreadSlot(doc.pages, state.arrangePageId, spreadNum, side, doc.coverOnRight);
-      toast(`Moved to Spread ${spreadNum} · ${side.toUpperCase()}`);
+      if (state.arrangeSlotMode === 'shift') {
+        const targetIdx = (spreadNum - 1) * 2 + (side === 'right' ? 1 : 0);
+        doc.pages = BM.insertAtSlotShift(doc.pages, state.arrangePageId, targetIdx, doc.coverOnRight);
+        toast(`Inserted at Spread ${spreadNum} · ${side.toUpperCase()} (shifted →)`);
+      } else {
+        doc.pages = BM.moveToSpreadSlot(doc.pages, state.arrangePageId, spreadNum, side, doc.coverOnRight);
+        toast(`Swapped into Spread ${spreadNum} · ${side.toUpperCase()}`);
+      }
     }
 
     $('modal-arrange').classList.add('hidden');
-    await persistActiveDoc();
     renderWorkspace();
+    schedulePersistActiveDoc();
   }
 
   /* ----------------------------------------------------------------
@@ -1996,16 +2145,18 @@
     page.quad = state.editorQuad;
     page.crop = Object.assign({}, state.editorCrop);
     page.note = $('input-page-note').value.trim();
-    page.displayDataUrl = await Img.processPage(page.rawDataUrl, {
+    const processed = await Img.processPageWithThumb(page.rawDataUrl, {
       filter: page.filter,
       rotation: page.rotation,
       quad: page.quad,
       crop: page.crop,
-      maxDim: 2000
-    }, 0.90);
-    await persistActiveDoc();
+      maxDim: 1800
+    }, 0.86);
+    page.displayDataUrl = processed.displayDataUrl;
+    page.thumbDataUrl = processed.thumbDataUrl;
     $('modal-editor').classList.add('hidden');
     renderWorkspace();
+    schedulePersistActiveDoc(150);
     toast('Page changes saved');
   }
 
@@ -3130,6 +3281,7 @@
     $('arrange-tab-slot').addEventListener('click', () => {
       state.arrangeTab = 'slot';
       updateArrangeTabUI();
+      updateArrangeSlotModeUI();
       $('btn-arrange-apply').disabled = false;
     });
     document.querySelectorAll('.choice-pill[data-side]').forEach((btn) => {
@@ -3138,25 +3290,31 @@
         updateArrangeSideUI();
       });
     });
+    document.querySelectorAll('.choice-pill[data-slot-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.arrangeSlotMode = btn.dataset.slotMode;
+        updateArrangeSlotModeUI();
+      });
+    });
     $('sel-arrange-target').addEventListener('change', updateArrangePreviewNote);
     $('btn-arrange-apply').addEventListener('click', applyArrangePlacement);
-    $('btn-arr-blank-before').addEventListener('click', async () => {
+    $('btn-arr-blank-before').addEventListener('click', () => {
       const doc = state.activeDoc;
       if (!doc || !state.arrangePageId) return;
       doc.pages = BM.insertBlankRelative(doc.pages, state.arrangePageId, 'before', doc.coverOnRight);
       $('modal-arrange').classList.add('hidden');
-      await persistActiveDoc();
       renderWorkspace();
-      toast('Blank page inserted before');
+      schedulePersistActiveDoc();
+      toast('Blank page inserted before (shifted →)');
     });
-    $('btn-arr-blank-after').addEventListener('click', async () => {
+    $('btn-arr-blank-after').addEventListener('click', () => {
       const doc = state.activeDoc;
       if (!doc || !state.arrangePageId) return;
       doc.pages = BM.insertBlankRelative(doc.pages, state.arrangePageId, 'after', doc.coverOnRight);
       $('modal-arrange').classList.add('hidden');
-      await persistActiveDoc();
       renderWorkspace();
-      toast('Blank page inserted after');
+      schedulePersistActiveDoc();
+      toast('Blank page inserted after (shifted →)');
     });
     $('btn-arr-view').addEventListener('click', () => {
       const doc = state.activeDoc;

@@ -324,17 +324,109 @@
     return compact;
   }
 
+  /**
+   * Moves `sourceId` before or after `targetId`, shifting every page in between by 1.
+   * Example: [1..10], move 10 'before' 5 => [1,2,3,4,10,5,6,7,8,9] in one single operation!
+   * Preserves `coverOnRight` slot 0 spacer when enabled.
+   */
+  function insertAndShiftById(pages, sourceId, targetId, position, coverOnRight) {
+    const pos = position === 'after' ? 'after' : 'before';
+    const compact = compactPagesOnly(pages);
+    const srcIdx = compact.findIndex((p) => p.id === sourceId);
+    const tgtIdx = compact.findIndex((p) => p.id === targetId);
+    if (srcIdx < 0 || tgtIdx < 0 || srcIdx === tgtIdx) {
+      return Array.isArray(pages) ? pages.slice() : [];
+    }
+
+    const [moved] = compact.splice(srcIdx, 1);
+    let insertIdx = compact.findIndex((p) => p.id === targetId);
+    if (pos === 'after') insertIdx += 1;
+    compact.splice(Math.max(0, insertIdx), 0, moved);
+
+    if (coverOnRight && compact.length > 0) {
+      // Preserve whether slot 0 originally had an intentional page (e.g. edited Inside Cover)
+      const hadCoverContent = Array.isArray(pages) && pages[0] !== null && pages[0] !== undefined;
+      if (!hadCoverContent) {
+        compact.unshift(null);
+      }
+    }
+    return trimTrailingNulls(compact);
+  }
+
+  /**
+   * Moves `sourceId` directly to a 1-based position `#position1Based`, shifting subsequent
+   * pages forward automatically so you never have to rearrange pages 5..10 one by one.
+   */
+  function moveToPositionShift(pages, sourceId, position1Based, coverOnRight) {
+    const compact = compactPagesOnly(pages);
+    const srcIdx = compact.findIndex((p) => p.id === sourceId);
+    if (srcIdx < 0) return Array.isArray(pages) ? pages.slice() : [];
+
+    const maxPos = compact.length;
+    const clampedPos = Math.max(1, Math.min(maxPos, Math.round(Number(position1Based) || 1)));
+    const destIdx = clampedPos - 1;
+    if (destIdx === srcIdx) return Array.isArray(pages) ? pages.slice() : [];
+
+    const [moved] = compact.splice(srcIdx, 1);
+    compact.splice(destIdx, 0, moved);
+
+    if (coverOnRight && compact.length > 0) {
+      const hadCoverContent = Array.isArray(pages) && pages[0] !== null && pages[0] !== undefined;
+      if (!hadCoverContent) {
+        compact.unshift(null);
+      }
+    }
+    return trimTrailingNulls(compact);
+  }
+
+  /**
+   * Moves `sourceId` into exact Book Mode slot `targetSlotIndex` and shifts existing
+   * pages from that slot onward forward by 1 (making room without losing/overwriting any page).
+   */
+  function insertAtSlotShift(pages, sourceId, targetSlotIndex, coverOnRight) {
+    const work = Array.isArray(pages) ? pages.slice() : [];
+    const srcIdx = findIndexById(work, sourceId);
+    if (srcIdx < 0) return work;
+
+    const minSlot = coverOnRight && work[0] === null ? 1 : 0;
+    const desired = Math.max(minSlot, Math.round(Number(targetSlotIndex) || 0));
+
+    const [moved] = work.splice(srcIdx, 1);
+    if (coverOnRight && srcIdx === 0) {
+      work.unshift(null);
+    }
+
+    ensureLength(work, desired - 1);
+    if (desired < work.length && work[desired] === null) {
+      work[desired] = moved;
+    } else {
+      work.splice(desired, 0, moved);
+    }
+    return trimTrailingNulls(work);
+  }
+
+  /**
+   * Inserts a white blank page at `slotIndex`, shifting later pages forward by 1.
+   */
+  function insertBlankAtSlotShift(pages, slotIndex, coverOnRight, label) {
+    const next = Array.isArray(pages) ? pages.slice() : [];
+    const minSlot = coverOnRight && (next.length === 0 || next[0] === null) ? 1 : 0;
+    const idx = Math.max(minSlot, Math.round(Number(slotIndex) || 0));
+    ensureLength(next, idx - 1);
+    next.splice(idx, 0, createBlankPage(label || 'White page'));
+    return trimTrailingNulls(next);
+  }
+
   function describeNextCaptureSlot(pages, coverOnRight, overrideSlotIndex) {
     if (typeof overrideSlotIndex === 'number' && overrideSlotIndex >= 0) {
       return getSpreadMeta(overrideSlotIndex);
     }
+    // Always append strictly after the last page when no explicit slot was tapped,
+    // so consecutive captures/imports stay in exact serial order and never jump
+    // back into an earlier deleted gap.
+    const list = Array.isArray(pages) ? pages : [];
     const start = coverOnRight ? 1 : 0;
-    for (let i = start; i < pages.length; i++) {
-      if (pages[i] === null) {
-        return getSpreadMeta(i);
-      }
-    }
-    return getSpreadMeta(Math.max(start, pages.length));
+    return getSpreadMeta(Math.max(start, list.length));
   }
 
   global.BookModel = {
@@ -349,6 +441,10 @@
     swapById,
     placeRelative,
     moveToSpreadSlot,
+    insertAndShiftById,
+    moveToPositionShift,
+    insertAtSlotShift,
+    insertBlankAtSlotShift,
     setBlankAtSlot,
     removeSpread,
     removePageById,

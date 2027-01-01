@@ -80,28 +80,29 @@ jobs:
           fi
 
       - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.5.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.6.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FolioScan-APK
-          path: FolioScan-v1.2.5.apk
+          path: FolioScan-v1.2.6.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: FolioScan Android APK (Latest — v1.2.5)
+          name: FolioScan Android APK (Latest — v1.2.6)
           body: |
-            Latest installable Android APK for **FolioScan v1.2.5** (`com.thebrokenenglishguy.folioscan`).
+            Latest installable Android APK for **FolioScan v1.2.6** (`com.thebrokenenglishguy.folioscan`).
 
-            **What's new in v1.2.5:**
-            - **Sticky Color Filter:** Your chosen color mode (**Original**, **Magic**, **B&W**, or **Gray**) now stays selected across **Keep & Next**, retakes, and reopening the camera until you change it or export the PDF.
-            - **Auto Page Edge Detection & Straightening:** Automatically detects the 4 page corners and flattens tilted photos into a crisp rectangle (offline in ~40ms), with an **`Auto Crop: On/Off`** toggle and draggable **4-corner handle editor** for manual fine-tuning.
-            - **Sharper, Clearer Photos:** Uses native `ImageCapture.takePhoto()` + continuous autofocus/exposure/white-balance + tap-to-focus, higher capture/export resolution (`2200px` / `2000px`), dynamic-range auto-levels, and unsharp-mask text sharpening.
+            **What's new in v1.2.6:**
+            - **Much Faster & Smoother:** Lightweight cached thumbnails (`420px`) in Library, Single Pages, Book Spreads, camera filmstrip, and drag ghost; async image decoding, `content-visibility: auto`, no GPU-heavy `backdrop-filter` blur, and instant non-blocking background saves. Full crisp images stay untouched for Reader view and PDF export.
+            - **One-Tap Insert & Shift Rearranging:** In **Arrange**, choose **← Insert BEFORE** or **Insert AFTER →** (or **Insert & Shift →** in **Exact Spread Slot**) to drop page 10 directly before page 5 and automatically shift pages 5–9 forward.
+            - **Serial Capture Ordering Fixed:** New photos and multi-photo imports now always append strictly in order after the last page instead of jumping into earlier deleted gaps.
+            - Includes all `v1.2.5` sticky color filter, auto page edge straightening, and sharper camera capture.
             - **Stable Signing:** Signed with `DEBUG_KEYSTORE_BASE64` so updates install smoothly in place.
-          files: FolioScan-v1.2.5.apk
+          files: FolioScan-v1.2.6.apk
 
       - name: Clean up restored keystore
         if: always()

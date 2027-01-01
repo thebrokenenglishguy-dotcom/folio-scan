@@ -927,10 +927,53 @@
     return canvas;
   }
 
-  async function processPage(rawDataUrl, options = {}, quality = 0.90) {
+  function canvasToThumbDataUrl(srcCanvas, maxDim = 420, quality = 0.72) {
+    const sw = srcCanvas.width || 1;
+    const sh = srcCanvas.height || 1;
+    const scale = Math.min(1, maxDim / Math.max(sw, sh));
+    const tw = Math.max(1, Math.round(sw * scale));
+    const th = Math.max(1, Math.round(sh * scale));
+    const tCanvas = document.createElement('canvas');
+    tCanvas.width = tw;
+    tCanvas.height = th;
+    const tctx = tCanvas.getContext('2d');
+    tctx.fillStyle = '#FFFFFF';
+    tctx.fillRect(0, 0, tw, th);
+    tctx.drawImage(srcCanvas, 0, 0, tw, th);
+    return tCanvas.toDataURL('image/jpeg', quality);
+  }
+
+  async function makeThumbnail(srcDataUrl, maxDim = 420, quality = 0.72) {
+    if (!srcDataUrl) return '';
+    const img = await loadImage(srcDataUrl);
+    const iw = img.naturalWidth || img.width || 1;
+    const ih = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, maxDim / Math.max(iw, ih));
+    const tw = Math.max(1, Math.round(iw * scale));
+    const th = Math.max(1, Math.round(ih * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, tw, th);
+    ctx.drawImage(img, 0, 0, tw, th);
+    return canvas.toDataURL('image/jpeg', quality);
+  }
+
+  async function processPage(rawDataUrl, options = {}, quality = 0.86) {
     const canvas = document.createElement('canvas');
     await renderToCanvas(canvas, rawDataUrl, options);
     return canvas.toDataURL('image/jpeg', quality);
+  }
+
+  async function processPageWithThumb(rawDataUrl, options = {}, quality = 0.86) {
+    const canvas = document.createElement('canvas');
+    await renderToCanvas(canvas, rawDataUrl, options);
+    return {
+      displayDataUrl: canvas.toDataURL('image/jpeg', quality),
+      thumbDataUrl: canvasToThumbDataUrl(canvas, 420, 0.72)
+    };
   }
 
   global.ImageProcessor = {
@@ -944,6 +987,9 @@
     rotateQuad,
     isValidQuad,
     renderToCanvas,
-    processPage
+    canvasToThumbDataUrl,
+    makeThumbnail,
+    processPage,
+    processPageWithThumb
   };
 })(window);

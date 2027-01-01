@@ -106,9 +106,7 @@ button, input, select {
   justify-content: space-between;
   gap: 10px;
   padding: calc(10px + var(--safe-top)) 16px 10px;
-  background: rgba(246, 243, 236, 0.92);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(246, 243, 236, 0.98);
   border-bottom: 1px solid var(--border);
 }
 
@@ -714,6 +712,8 @@ button, input, select {
   position: relative;
   display: flex;
   flex-direction: column;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -896,6 +896,8 @@ button, input, select {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
 }
 
 .spread-header {
@@ -1281,9 +1283,7 @@ button, input, select {
   gap: 4px;
   padding: 5px;
   max-width: calc(100vw - 16px);
-  background: rgba(24, 32, 38, 0.96);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(24, 32, 38, 0.98);
   border-radius: 999px;
   box-shadow: 0 10px 28px rgba(24, 32, 38, 0.28);
 }
@@ -1351,8 +1351,7 @@ button, input, select {
 .sheet-backdrop {
   align-items: flex-end;
   justify-content: center;
-  background: rgba(15, 20, 24, 0.54);
-  backdrop-filter: blur(3px);
+  background: rgba(15, 20, 24, 0.62);
 }
 
 .sheet {
@@ -1777,9 +1776,7 @@ button, input, select {
   padding: 5px 12px 5px 6px;
   border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 999px;
-  background: rgba(15, 20, 24, 0.82);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(15, 20, 24, 0.90);
   color: #FFFFFF;
   font-size: 0.76rem;
   font-weight: 600;
@@ -2157,6 +2154,35 @@ button, input, select {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 8px;
+}
+
+.shift-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.shift-choice-grid .choice-pill {
+  padding: 9px 8px;
+}
+
+.slot-mode-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pos-jump-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.pos-jump-row .select-input {
+  flex: 1;
 }
 
 .choice-pill {

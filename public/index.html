@@ -380,6 +380,16 @@
               <span>SWAP with</span>
             </button>
           </div>
+          <div class="shift-choice-grid">
+            <button type="button" class="choice-pill" data-side="insert-before" id="btn-choice-insert-before">
+              <span><strong>← Insert BEFORE</strong></span>
+              <small class="muted">Shift pages forward</small>
+            </button>
+            <button type="button" class="choice-pill" data-side="insert-after" id="btn-choice-insert-after">
+              <span><strong>Insert AFTER →</strong></span>
+              <small class="muted">Shift pages forward</small>
+            </button>
+          </div>
 
           <label class="field-label" for="sel-arrange-target">of this page number:</label>
           <select id="sel-arrange-target" class="select-input"></select>
@@ -391,6 +401,16 @@
 
         <!-- Exact spread/slot placement -->
         <div id="arrange-panel-slot" class="arrange-panel hidden">
+          <div class="slot-mode-row">
+            <button type="button" class="choice-pill active" data-slot-mode="shift" id="btn-slot-mode-shift">
+              <span><strong>Insert &amp; Shift →</strong></span>
+              <small class="muted">Make space automatically</small>
+            </button>
+            <button type="button" class="choice-pill" data-slot-mode="swap" id="btn-slot-mode-swap">
+              <span><strong>Swap Slot ↔</strong></span>
+              <small class="muted">Trade two places</small>
+            </button>
+          </div>
           <div class="slot-form-row">
             <div>
               <label class="field-label" for="sel-slot-spread">Spread #</label>
@@ -404,7 +424,7 @@
               </select>
             </div>
           </div>
-          <p class="field-hint">Moving directly swaps with whatever is currently in that slot so other spreads stay untouched.</p>
+          <p id="arrange-slot-hint" class="field-hint">Insert &amp; Shift pushes later pages forward automatically so you never have to move them one by one.</p>
         </div>
 
         <button id="btn-arrange-apply" class="btn btn-primary btn-block" type="button">Apply Placement</button>
