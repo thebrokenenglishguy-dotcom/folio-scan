@@ -2469,10 +2469,21 @@ button, input, select {
   display: block;
 }
 
+.reader-single-img.is-zoomed-frame {
+  max-width: none;
+  max-height: none;
+  flex-shrink: 0;
+  height: auto;
+}
+
 .reader-stage.is-vertical .reader-single-img {
   max-height: none;
   width: 100%;
   max-width: 620px;
+}
+
+.reader-stage.is-vertical .reader-single-img.is-zoomed-frame {
+  max-width: none;
 }
 
 .reader-sheet-frame {
@@ -2554,6 +2565,10 @@ button, input, select {
   max-width: 960px;
 }
 
+.reader-stage.is-vertical .reader-book.is-zoomed-frame {
+  max-width: none;
+}
+
 .reader-book img,
 .reader-book canvas {
   width: 100%;
@@ -2565,6 +2580,7 @@ button, input, select {
 
 .reader-stage.is-vertical .reader-book img,
 .reader-stage.is-vertical .reader-book canvas,
+.reader-book.is-zoomed-frame img,
 .reader-book.is-zoomed-frame canvas {
   max-height: none;
   height: auto;

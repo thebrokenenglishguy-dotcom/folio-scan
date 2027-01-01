@@ -38,27 +38,24 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.3.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.4.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FolioScan-APK
-          path: FolioScan-v1.2.3.apk
+          path: FolioScan-v1.2.4.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: FolioScan Android APK (Latest — v1.2.3)
+          name: FolioScan Android APK (Latest — v1.2.4)
           body: |
-            Latest installable Android APK for **FolioScan v1.2.3** (`com.thebrokenenglishguy.folioscan`).
+            Latest installable Android APK for **FolioScan v1.2.4** (`com.thebrokenenglishguy.folioscan`).
 
-            **What's new in v1.2.3:**
-            - **Clear `View` Option Everywhere in the Workspace:**
-              - Labeled **`View`** pill button in the top bar next to **Export**.
-              - **`View`** chip directly on every **Spread header** (opens full-screen Reader jumped right to that spread in Double Page view).
-              - Quick **eye (`View`) button** right beside **Arrange** on every Book Slot and Single Page card (opens full-screen Reader straight to that exact page).
-              - **`View Page Full Screen`** button inside the **Arrange** sheet.
-            - Includes all `v1.2.2` in-camera **Captured Photos Cross-Check & Retake**, `v1.2.1` editable inside cover & white blank pages, and `v1.2.0` offline **PDF Book Reader**.
-          files: FolioScan-v1.2.3.apk
+            **What's new in v1.2.4:**
+            - **Zoom In / Zoom Out Everywhere in the Reader:** The **`−` / `100%` / `+`** zoom controls (`75%–300%`) now work on **both scanned documents** (Single Page & Book Spreads) **and PDFs**.
+            - **Touch & Keyboard Zoom:** Added **2-finger pinch-to-zoom**, **double-tap to toggle `100% ↔ 200%`**, and `+` / `-` / `0` keyboard shortcuts with smooth panning.
+            - Includes all `v1.2.3` Workspace **`View`** buttons, `v1.2.2` in-camera **Captured Photos Cross-Check & Retake**, `v1.2.1` editable inside cover & white blank pages, and `v1.2.0` offline **PDF Book Reader**.
+          files: FolioScan-v1.2.4.apk

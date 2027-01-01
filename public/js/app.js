@@ -2047,7 +2047,7 @@
     const showBadge = Boolean(hasWide);
     const showSplit = Boolean(hasWide && !isDouble);
     const showCover = Boolean(isDouble && (!isPdf || hasPortrait));
-    const showZoom = Boolean(isPdf);
+    const showZoom = true;
 
     $('reader-detected-badge').classList.toggle('hidden', !showBadge);
     $('btn-reader-split-wide').classList.toggle('hidden', !showSplit);
@@ -2094,11 +2094,19 @@
     }));
   }
 
-  function createDocItemEl(item) {
+  function createDocItemEl(item, stageWidth = 380, isVertical = false, zoom = 1) {
+    const isZoomed = zoom > 1.01;
+    const isScaled = Math.abs(zoom - 1) > 0.01;
+    const avail = Math.max(220, stageWidth - (isVertical ? 24 : 28));
+
     if (item.kind === 'doc-spread') {
       const sp = item.spread;
       const book = document.createElement('div');
-      book.className = 'reader-book';
+      book.className = 'reader-book' + (isZoomed ? ' is-zoomed-frame' : '');
+      if (isScaled) {
+        const baseW = Math.min(960, avail);
+        book.style.width = `${Math.round(baseW * zoom)}px`;
+      }
       const lHtml = sp.left && sp.left.type !== 'blank'
         ? `<img src="${sp.left.displayDataUrl}" alt="Left page">`
         : `<div class="reader-blank">${sp.isCoverSpacer ? 'Cover' : 'Blank'}</div>`;
@@ -2118,7 +2126,11 @@
       return blank;
     }
     const img = document.createElement('img');
-    img.className = 'reader-single-img';
+    img.className = 'reader-single-img' + (isZoomed ? ' is-zoomed-frame' : '');
+    if (isScaled) {
+      const baseW = Math.min(620, avail);
+      img.style.width = `${Math.round(baseW * zoom)}px`;
+    }
     img.src = p.displayDataUrl;
     img.alt = `Page ${item.pageNumber}`;
     return img;
@@ -2271,7 +2283,7 @@
 
     const isPdf = state.readerSource === 'pdf';
     const isVertical = state.readerDirection === 'vertical';
-    const zoom = isPdf ? state.readerZoom : 1;
+    const zoom = state.readerZoom;
 
     const items = isPdf
       ? (state.activePdfSession
@@ -2305,11 +2317,11 @@
         const shell = createPdfItemShell(item, stageWidth, false, zoom);
         stage.appendChild(shell);
         renderPdfShell(shell, state.activePdfSession, token, zoom);
-        stage.scrollLeft = 0;
-        stage.scrollTop = 0;
       } else {
-        stage.appendChild(createDocItemEl(item));
+        stage.appendChild(createDocItemEl(item, stageWidth, false, zoom));
       }
+      stage.scrollLeft = 0;
+      stage.scrollTop = 0;
       scheduleSavePdfPrefs();
       return;
     }
@@ -2326,7 +2338,7 @@
 
       const content = isPdf
         ? createPdfItemShell(item, stageWidth, true, zoom)
-        : createDocItemEl(item);
+        : createDocItemEl(item, stageWidth, true, zoom);
       wrap.appendChild(content);
 
       const cap = document.createElement('span');
@@ -2875,7 +2887,7 @@
       renderReader();
     });
     $('btn-reader-zoom-in').addEventListener('click', () => {
-      state.readerZoom = Math.min(2.5, +(state.readerZoom + 0.25).toFixed(2));
+      state.readerZoom = Math.min(3.0, +(state.readerZoom + 0.25).toFixed(2));
       renderReader();
     });
     $('btn-reader-zoom-out').addEventListener('click', () => {
@@ -2900,7 +2912,22 @@
       }
     });
 
-    $('reader-stage').addEventListener('touchstart', (e) => {
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+    let pinchCurrentZoom = 1;
+    let lastReaderTapAt = 0;
+    const readerStageEl = $('reader-stage');
+
+    const getTouchDistance = (t1, t2) => Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    readerStageEl.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 2) {
+        state.readerTouchX = null;
+        pinchStartDist = getTouchDistance(e.touches[0], e.touches[1]);
+        pinchStartZoom = state.readerZoom;
+        pinchCurrentZoom = state.readerZoom;
+        return;
+      }
       if (e.touches.length !== 1) {
         state.readerTouchX = null;
         return;
@@ -2908,17 +2935,55 @@
       state.readerTouchX = e.changedTouches[0].clientX;
       state.readerTouchY = e.changedTouches[0].clientY;
     }, { passive: true });
-    $('reader-stage').addEventListener('touchend', (e) => {
+
+    readerStageEl.addEventListener('touchmove', (e) => {
+      if (e.touches.length === 2 && pinchStartDist > 0) {
+        const dist = getTouchDistance(e.touches[0], e.touches[1]);
+        const ratio = dist / pinchStartDist;
+        pinchCurrentZoom = Math.max(0.75, Math.min(3.0, +(pinchStartZoom * ratio).toFixed(2)));
+        $('btn-reader-zoom-reset').textContent = `${Math.round(pinchCurrentZoom * 100)}%`;
+      }
+    }, { passive: true });
+
+    readerStageEl.addEventListener('touchend', (e) => {
+      if (pinchStartDist > 0 && e.touches.length < 2) {
+        pinchStartDist = 0;
+        if (Math.abs(pinchCurrentZoom - state.readerZoom) > 0.04) {
+          state.readerZoom = Math.round(pinchCurrentZoom * 20) / 20;
+          renderReader();
+        }
+        return;
+      }
       if (state.readerTouchX === null) return;
       const dx = e.changedTouches[0].clientX - state.readerTouchX;
       const dy = e.changedTouches[0].clientY - (state.readerTouchY || 0);
       state.readerTouchX = null;
       state.readerTouchY = null;
+
+      // Double-tap toggles 100% <-> 200% zoom cleanly
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+        const now = Date.now();
+        if (now - lastReaderTapAt < 290) {
+          lastReaderTapAt = 0;
+          state.readerZoom = state.readerZoom > 1.1 ? 1 : 2;
+          renderReader();
+          return;
+        }
+        lastReaderTapAt = now;
+        return;
+      }
+
       // Only swipe to flip pages in Horizontal mode at default zoom
       if (state.readerDirection !== 'horizontal' || state.readerZoom > 1.05) return;
       if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
       stepReader(dx < 0 ? 1 : -1);
     }, { passive: true });
+
+    readerStageEl.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input')) return;
+      state.readerZoom = state.readerZoom > 1.1 ? 1 : 2;
+      renderReader();
+    });
 
     document.addEventListener('keydown', (e) => {
       if ($('modal-reader').classList.contains('hidden')) return;
@@ -2928,6 +2993,15 @@
         if (state.readerDirection === 'horizontal') stepReader(1);
       } else if (e.key === 'ArrowLeft' || (state.readerDirection === 'vertical' && e.key === 'ArrowUp')) {
         if (state.readerDirection === 'horizontal') stepReader(-1);
+      } else if (e.key === '+' || e.key === '=') {
+        state.readerZoom = Math.min(3.0, +(state.readerZoom + 0.25).toFixed(2));
+        renderReader();
+      } else if (e.key === '-') {
+        state.readerZoom = Math.max(0.75, +(state.readerZoom - 0.25).toFixed(2));
+        renderReader();
+      } else if (e.key === '0') {
+        state.readerZoom = 1;
+        renderReader();
       }
     });
 
