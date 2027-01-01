@@ -22,6 +22,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Restore original debug keystore (if secret is set)
+        id: ks
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            KS_PATH="$RUNNER_TEMP/orig-debug.keystore"
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+            chmod 600 "$KS_PATH"
+            mkdir -p "$HOME/.android"
+            cp "$KS_PATH" "$HOME/.android/debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+            EXPECTED_SHA256=$(keytool -list -v -keystore "$KS_PATH" -storepass android -alias androiddebugkey \
+              | grep -i 'SHA256:' | head -n1 | sed -E 's/.*SHA256:\s*//' | tr -d ':[:space:]' | tr 'A-F' 'a-f')
+            echo "ks_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=$EXPECTED_SHA256" >> "$GITHUB_OUTPUT"
+            echo "Restored original debug.keystore (SHA256: $EXPECTED_SHA256)"
+          else
+            echo "ks_path=" >> "$GITHUB_OUTPUT"
+            echo "expected_sha256=" >> "$GITHUB_OUTPUT"
+            echo "DEBUG_KEYSTORE_BASE64 secret is not set; Gradle will generate a temporary debug keystore."
+          fi
+
       - name: Ensure Android SDK 35 is installed
         run: |
           SDKMGR="$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n1)"
@@ -35,7 +58,26 @@ jobs:
 
       - name: Build FolioScan APK
         working-directory: android
+        env:
+          ANDROID_DEBUG_KEYSTORE_PATH: ${{ steps.ks.outputs.ks_path }}
         run: gradle assembleDebug --no-daemon
+
+      - name: Verify APK signature matches original keystore
+        env:
+          EXPECTED_SHA256: ${{ steps.ks.outputs.expected_sha256 }}
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ACTUAL_SHA256=$("$SDK_DIR/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk \
+            | grep -i 'SHA-256 digest:' | head -n1 | sed -E 's/.*SHA-256 digest:\s*//' | tr -d ':[:space:]' | tr 'A-F' 'a-f')
+          echo "APK SHA-256: $ACTUAL_SHA256"
+          if [ -n "$EXPECTED_SHA256" ]; then
+            echo "Expected:    $EXPECTED_SHA256"
+            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "ERROR: Built APK signature does NOT match original debug.keystore!"
+              exit 1
+            fi
+            echo "Signature verified: exact match with original debug.keystore!"
+          fi
 
       - name: Prepare APK file
         run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.4.apk
@@ -59,3 +101,7 @@ jobs:
             - **Touch & Keyboard Zoom:** Added **2-finger pinch-to-zoom**, **double-tap to toggle `100% ↔ 200%`**, and `+` / `-` / `0` keyboard shortcuts with smooth panning.
             - Includes all `v1.2.3` Workspace **`View`** buttons, `v1.2.2` in-camera **Captured Photos Cross-Check & Retake**, `v1.2.1` editable inside cover & white blank pages, and `v1.2.0` offline **PDF Book Reader**.
           files: FolioScan-v1.2.4.apk
+
+      - name: Clean up restored keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/orig-debug.keystore" "$HOME/.android/debug.keystore"
