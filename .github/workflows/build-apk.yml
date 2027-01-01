@@ -80,27 +80,28 @@ jobs:
           fi
 
       - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.4.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk FolioScan-v1.2.5.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: FolioScan-APK
-          path: FolioScan-v1.2.4.apk
+          path: FolioScan-v1.2.5.apk
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: FolioScan Android APK (Latest — v1.2.4)
+          name: FolioScan Android APK (Latest — v1.2.5)
           body: |
-            Latest installable Android APK for **FolioScan v1.2.4** (`com.thebrokenenglishguy.folioscan`).
+            Latest installable Android APK for **FolioScan v1.2.5** (`com.thebrokenenglishguy.folioscan`).
 
-            **What's new in v1.2.4:**
-            - **Zoom In / Zoom Out Everywhere in the Reader:** The **`−` / `100%` / `+`** zoom controls (`75%–300%`) now work on **both scanned documents** (Single Page & Book Spreads) **and PDFs**.
-            - **Touch & Keyboard Zoom:** Added **2-finger pinch-to-zoom**, **double-tap to toggle `100% ↔ 200%`**, and `+` / `-` / `0` keyboard shortcuts with smooth panning.
-            - Includes all `v1.2.3` Workspace **`View`** buttons, `v1.2.2` in-camera **Captured Photos Cross-Check & Retake**, `v1.2.1` editable inside cover & white blank pages, and `v1.2.0` offline **PDF Book Reader**.
-          files: FolioScan-v1.2.4.apk
+            **What's new in v1.2.5:**
+            - **Sticky Color Filter:** Your chosen color mode (**Original**, **Magic**, **B&W**, or **Gray**) now stays selected across **Keep & Next**, retakes, and reopening the camera until you change it or export the PDF.
+            - **Auto Page Edge Detection & Straightening:** Automatically detects the 4 page corners and flattens tilted photos into a crisp rectangle (offline in ~40ms), with an **`Auto Crop: On/Off`** toggle and draggable **4-corner handle editor** for manual fine-tuning.
+            - **Sharper, Clearer Photos:** Uses native `ImageCapture.takePhoto()` + continuous autofocus/exposure/white-balance + tap-to-focus, higher capture/export resolution (`2200px` / `2000px`), dynamic-range auto-levels, and unsharp-mask text sharpening.
+            - **Stable Signing:** Signed with `DEBUG_KEYSTORE_BASE64` so updates install smoothly in place.
+          files: FolioScan-v1.2.5.apk
 
       - name: Clean up restored keystore
         if: always()

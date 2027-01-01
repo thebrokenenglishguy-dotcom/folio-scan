@@ -18,13 +18,18 @@
     activeDoc: null,
     // Camera
     stream: null,
+    imageCapture: null,
     facingMode: 'environment',
     torchOn: false,
     camTargetSlot: null, // explicit slot index in Book Mode, or null for next open slot
     camSessionCount: 0,
+    sessionFilter: null, // sticky filter kept until user changes it or exports PDF
     pendingShotRaw: null,
     pendingShotFilter: 'magic',
     pendingShotRotation: 0,
+    pendingShotQuad: null, // normalized [tl,tr,br,bl] in unrotated raw image coordinates
+    pendingAutoCrop: true,
+    camEdgeEditing: false,
     // Retake / Upload slot target
     pendingImportSlot: null,
     retakePageId: null,
@@ -43,6 +48,7 @@
     editorPageId: null,
     editorFilter: 'original',
     editorRotation: 0,
+    editorQuad: null,
     editorCrop: { top: 0, bottom: 0, left: 0, right: 0 },
     // Unified Reader / PDF Book Viewer modal
     readerIndex: 0,
@@ -1310,6 +1316,139 @@
     }
   }
 
+  const VALID_FILTERS = ['original', 'magic', 'bw', 'gray'];
+
+  function getDocFilterStorageKey(doc) {
+    return doc && doc.id ? `folioscan_filter_${doc.id}` : 'folioscan_filter_default';
+  }
+
+  function getStickyFilter(doc) {
+    if (state.sessionFilter && VALID_FILTERS.includes(state.sessionFilter)) {
+      return state.sessionFilter;
+    }
+    try {
+      const saved = localStorage.getItem(getDocFilterStorageKey(doc));
+      if (saved && VALID_FILTERS.includes(saved)) {
+        state.sessionFilter = saved;
+        return saved;
+      }
+    } catch (_) {}
+    return 'magic';
+  }
+
+  function setStickyFilter(filter) {
+    const clean = VALID_FILTERS.includes(filter) ? filter : 'magic';
+    state.sessionFilter = clean;
+    try {
+      localStorage.setItem(getDocFilterStorageKey(state.activeDoc), clean);
+    } catch (_) {}
+  }
+
+  function clearStickyFilter(doc) {
+    state.sessionFilter = null;
+    try {
+      localStorage.removeItem(getDocFilterStorageKey(doc));
+    } catch (_) {}
+  }
+
+  function defaultInsetQuad() {
+    return [
+      { x: 0.08, y: 0.08 },
+      { x: 0.92, y: 0.08 },
+      { x: 0.92, y: 0.92 },
+      { x: 0.08, y: 0.92 }
+    ];
+  }
+
+  function getActivePreviewQuadRotated() {
+    if (!state.pendingShotQuad) return null;
+    return Img.rotateQuad(state.pendingShotQuad, state.pendingShotRotation);
+  }
+
+  function updateCamReviewChips() {
+    document.querySelectorAll('#cam-filter-strip .filter-chip[data-filter]').forEach((btn) => {
+      const isAct = btn.dataset.filter === state.pendingShotFilter;
+      btn.classList.toggle('active', isAct);
+      if (isAct && typeof btn.scrollIntoView === 'function') {
+        btn.scrollIntoView({ inline: 'center', block: 'nearest' });
+      }
+    });
+    const autoBtn = $('btn-cam-autocrop');
+    const adjBtn = $('btn-cam-adjust-edges');
+    const hasQuad = Boolean(state.pendingShotQuad);
+    autoBtn.classList.toggle('active', state.pendingAutoCrop && hasQuad);
+    autoBtn.textContent = (state.pendingAutoCrop && hasQuad) ? 'Auto Crop: On' : 'Auto Crop: Off';
+    adjBtn.classList.toggle('active', state.camEdgeEditing);
+    $('cam-edge-actions').classList.toggle('hidden', !state.camEdgeEditing);
+    $('cam-review-actions').classList.toggle('hidden', state.camEdgeEditing);
+  }
+
+  function hideQuadOverlay() {
+    $('cam-quad-overlay').classList.add('hidden');
+  }
+
+  function positionQuadOverlay() {
+    const overlay = $('cam-quad-overlay');
+    if (!state.camEdgeEditing) {
+      overlay.classList.add('hidden');
+      return;
+    }
+    const canvas = $('camera-preview-canvas');
+    const stage = canvas.parentElement;
+    const sw = canvas.width || 1;
+    const sh = canvas.height || 1;
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    // Match exact drawn bounds of canvas inside object-fit: contain box
+    const canvasAspect = sw / sh;
+    const boxAspect = rect.width / rect.height;
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offX = 0;
+    let offY = 0;
+    if (canvasAspect > boxAspect) {
+      drawH = rect.width / canvasAspect;
+      offY = (rect.height - drawH) * 0.5;
+    } else {
+      drawW = rect.height * canvasAspect;
+      offX = (rect.width - drawW) * 0.5;
+    }
+
+    overlay.style.left = `${offX}px`;
+    overlay.style.top = `${offY}px`;
+    overlay.style.width = `${drawW}px`;
+    overlay.style.height = `${drawH}px`;
+    overlay.classList.remove('hidden');
+
+    const quad = getActivePreviewQuadRotated() || defaultInsetQuad();
+    const polyPts = quad.map((p) => `${(p.x * 100).toFixed(2)},${(p.y * 100).toFixed(2)}`).join(' ');
+    $('cam-quad-poly').setAttribute('points', polyPts);
+    overlay.querySelectorAll('.quad-handle').forEach((btn) => {
+      const idx = Number(btn.dataset.corner);
+      const pt = quad[idx];
+      if (!pt) return;
+      btn.style.left = `${(pt.x * 100).toFixed(2)}%`;
+      btn.style.top = `${(pt.y * 100).toFixed(2)}%`;
+    });
+  }
+
+  function showFocusRingAt(clientX, clientY) {
+    const stage = $('camera-video').parentElement;
+    const rect = stage.getBoundingClientRect();
+    const ring = $('cam-focus-ring');
+    ring.style.left = `${clientX - rect.left}px`;
+    ring.style.top = `${clientY - rect.top}px`;
+    ring.classList.remove('hidden');
+    // Restart CSS pulse animation
+    void ring.offsetWidth;
+    ring.style.animation = 'none';
+    void ring.offsetWidth;
+    ring.style.animation = '';
+    clearTimeout(showFocusRingAt._t);
+    showFocusRingAt._t = setTimeout(() => ring.classList.add('hidden'), 700);
+  }
+
   async function startCameraStream() {
     stopCameraStream();
     const video = $('camera-video');
@@ -1325,8 +1464,8 @@
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: state.facingMode },
-          width: { ideal: 1920 },
-          height: { ideal: 1440 }
+          width: { ideal: 2560 },
+          height: { ideal: 1920 }
         },
         audio: false
       });
@@ -1335,9 +1474,39 @@
       await video.play();
       fallback.classList.add('hidden');
 
-      // Show torch toggle if hardware supports it
       const track = stream.getVideoTracks()[0];
       const caps = track && track.getCapabilities ? track.getCapabilities() : {};
+
+      // Enable hardware continuous autofocus, auto-exposure, and auto-white-balance for crisper scans
+      if (track && typeof track.applyConstraints === 'function') {
+        const adv = {};
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+          adv.focusMode = 'continuous';
+        }
+        if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) {
+          adv.exposureMode = 'continuous';
+        }
+        if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('continuous')) {
+          adv.whiteBalanceMode = 'continuous';
+        }
+        if (Object.keys(adv).length) {
+          try {
+            await track.applyConstraints({ advanced: [adv] });
+          } catch (_) {}
+        }
+      }
+
+      // Use native ImageCapture API when available for full sensor resolution & sharper still photos
+      state.imageCapture = null;
+      if (track && typeof ImageCapture !== 'undefined') {
+        try {
+          state.imageCapture = new ImageCapture(track);
+        } catch (_) {
+          state.imageCapture = null;
+        }
+      }
+
+      // Show torch toggle if hardware supports it
       $('btn-cam-torch').classList.toggle('hidden', !caps.torch);
 
       // Show camera flip if multiple video inputs exist
@@ -1356,6 +1525,7 @@
       state.stream.getTracks().forEach((t) => t.stop());
       state.stream = null;
     }
+    state.imageCapture = null;
     state.torchOn = false;
     $('camera-video').srcObject = null;
   }
@@ -1369,9 +1539,13 @@
     state.camTrayGrid = false;
     state.camSessionCount = 0;
     state.pendingShotRaw = null;
-    state.pendingShotFilter = 'magic';
+    state.pendingShotFilter = getStickyFilter(state.activeDoc);
     state.pendingShotRotation = 0;
+    state.pendingShotQuad = null;
+    state.pendingAutoCrop = true;
+    state.camEdgeEditing = false;
 
+    hideQuadOverlay();
     $('cam-tray').classList.add('hidden');
     $('cam-review').classList.add('hidden');
     $('cam-controls').classList.remove('hidden');
@@ -1386,25 +1560,29 @@
 
   function closeCamera() {
     stopCameraStream();
+    hideQuadOverlay();
     $('cam-tray').classList.add('hidden');
     $('modal-camera').classList.add('hidden');
     state.camTrayOpen = false;
     state.camTrayGrid = false;
+    state.camEdgeEditing = false;
     state.retakePageId = null;
     state.retakeFromTray = false;
     state.savedCamTargetSlot = null;
     state.pendingShotRaw = null;
+    state.pendingShotQuad = null;
     renderWorkspace();
   }
 
   async function showShotReview(rawDataUrl) {
     state.pendingShotRaw = rawDataUrl;
     state.pendingShotRotation = 0;
-    state.pendingShotFilter = 'magic';
-
-    document.querySelectorAll('#cam-filter-strip .filter-chip[data-filter]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.filter === state.pendingShotFilter);
-    });
+    // Keep the user's selected color filter sticky until changed or exported
+    state.pendingShotFilter = getStickyFilter(state.activeDoc);
+    state.pendingShotQuad = null;
+    state.pendingAutoCrop = true;
+    state.camEdgeEditing = false;
+    hideQuadOverlay();
 
     $('cam-tray').classList.add('hidden');
     state.camTrayOpen = false;
@@ -1415,21 +1593,51 @@
     $('cam-controls').classList.add('hidden');
     $('cam-review').classList.remove('hidden');
     updateCameraCapturedPreview();
+    updateCamReviewChips();
 
+    // Auto-detect rectangular page edges & straighten cleanly
+    try {
+      const detected = await Img.detectDocumentQuad(rawDataUrl);
+      if (state.pendingShotRaw !== rawDataUrl) return;
+      if (detected) {
+        state.pendingShotQuad = detected;
+        state.pendingAutoCrop = true;
+        toast('Edges auto-straightened');
+      } else {
+        state.pendingShotQuad = null;
+        state.pendingAutoCrop = false;
+      }
+    } catch (err) {
+      console.warn('Auto-edge detect skipped:', err);
+      state.pendingShotQuad = null;
+      state.pendingAutoCrop = false;
+    }
+
+    updateCamReviewChips();
     await renderShotPreview();
   }
 
   async function renderShotPreview() {
     if (!state.pendingShotRaw) return;
+    const applyQuad = !state.camEdgeEditing && state.pendingAutoCrop && state.pendingShotQuad;
     await Img.renderToCanvas($('camera-preview-canvas'), state.pendingShotRaw, {
-      filter: state.pendingShotFilter,
+      filter: state.camEdgeEditing ? 'original' : state.pendingShotFilter,
       rotation: state.pendingShotRotation,
+      quad: applyQuad ? getActivePreviewQuadRotated() : null,
       maxDim: 1280
     });
+    if (state.camEdgeEditing) {
+      positionQuadOverlay();
+    } else {
+      hideQuadOverlay();
+    }
   }
 
   function returnToLiveCamera() {
     state.pendingShotRaw = null;
+    state.pendingShotQuad = null;
+    state.camEdgeEditing = false;
+    hideQuadOverlay();
     $('camera-preview-canvas').classList.add('hidden');
     $('cam-review').classList.add('hidden');
     $('camera-video').classList.remove('hidden');
@@ -1442,11 +1650,15 @@
   async function commitPendingShot(keepGoing) {
     if (!state.pendingShotRaw || !state.activeDoc) return;
     const doc = state.activeDoc;
+    const appliedQuad = (state.pendingAutoCrop && state.pendingShotQuad)
+      ? getActivePreviewQuadRotated()
+      : null;
     const displayDataUrl = await Img.processPage(state.pendingShotRaw, {
       filter: state.pendingShotFilter,
       rotation: state.pendingShotRotation,
-      maxDim: 1600
-    }, 0.85);
+      quad: appliedQuad,
+      maxDim: 2000
+    }, 0.90);
 
     if (state.retakePageId) {
       const targetId = state.retakePageId;
@@ -1459,6 +1671,7 @@
         target.displayDataUrl = displayDataUrl;
         target.filter = state.pendingShotFilter;
         target.rotation = state.pendingShotRotation;
+        target.quad = appliedQuad;
         target.crop = { top: 0, bottom: 0, left: 0, right: 0 };
       }
       await persistActiveDoc();
@@ -1489,6 +1702,7 @@
       note: '',
       filter: state.pendingShotFilter,
       rotation: state.pendingShotRotation,
+      quad: appliedQuad,
       crop: { top: 0, bottom: 0, left: 0, right: 0 },
       rawDataUrl: state.pendingShotRaw,
       displayDataUrl,
@@ -1522,23 +1736,26 @@
     const doc = state.activeDoc;
     if (!doc || !files || !files.length) return;
     const arr = Array.from(files);
+    const activeFilter = getStickyFilter(doc);
 
     if (retakeId) {
-      const raw = await Img.fileToDataUrl(arr[0], 1800, 0.88);
+      const raw = await Img.fileToDataUrl(arr[0], 2200, 0.92);
       if (!$('modal-camera').classList.contains('hidden')) {
         await showShotReview(raw);
       } else {
         const page = (doc.pages || []).find((p) => p && p.id === retakeId);
         if (page) {
+          const detected = await Img.detectDocumentQuad(raw).catch(() => null);
           page.type = 'image';
           page.rawDataUrl = raw;
-          page.displayDataUrl = await Img.processPage(raw, { filter: 'magic', maxDim: 1600 }, 0.85);
-          page.filter = 'magic';
+          page.quad = detected;
+          page.displayDataUrl = await Img.processPage(raw, { filter: activeFilter, quad: detected, maxDim: 2000 }, 0.90);
+          page.filter = activeFilter;
           page.rotation = 0;
           page.crop = { top: 0, bottom: 0, left: 0, right: 0 };
           await persistActiveDoc();
           renderWorkspace();
-          toast('Photo replaced');
+          toast(detected ? 'Photo replaced & auto-straightened' : 'Photo replaced');
         }
       }
       state.retakePageId = null;
@@ -1547,7 +1764,7 @@
 
     // If camera modal is open and single photo chosen, show review step
     if (!$('modal-camera').classList.contains('hidden') && arr.length === 1) {
-      const raw = await Img.fileToDataUrl(arr[0], 1800, 0.88);
+      const raw = await Img.fileToDataUrl(arr[0], 2200, 0.92);
       await showShotReview(raw);
       return;
     }
@@ -1555,14 +1772,16 @@
     toast(`Adding ${arr.length} ${arr.length === 1 ? 'photo' : 'photos'}…`);
     let slotCursor = targetSlot;
     for (const file of arr) {
-      const raw = await Img.fileToDataUrl(file, 1800, 0.88);
-      const displayDataUrl = await Img.processPage(raw, { filter: 'magic', maxDim: 1600 }, 0.85);
+      const raw = await Img.fileToDataUrl(file, 2200, 0.92);
+      const detected = await Img.detectDocumentQuad(raw).catch(() => null);
+      const displayDataUrl = await Img.processPage(raw, { filter: activeFilter, quad: detected, maxDim: 2000 }, 0.90);
       const newPage = {
         id: makeId('pg'),
         type: 'image',
         note: '',
-        filter: 'magic',
+        filter: activeFilter,
         rotation: 0,
+        quad: detected,
         crop: { top: 0, bottom: 0, left: 0, right: 0 },
         rawDataUrl: raw,
         displayDataUrl,
@@ -1740,6 +1959,7 @@
     state.editorPageId = pageId;
     state.editorFilter = page.filter || 'original';
     state.editorRotation = page.rotation || 0;
+    state.editorQuad = Array.isArray(page.quad) ? page.quad.map((p) => ({ x: p.x, y: p.y })) : null;
     state.editorCrop = Object.assign({ top: 0, bottom: 0, left: 0, right: 0 }, page.crop);
 
     $('crop-top').value = state.editorCrop.top;
@@ -1762,6 +1982,7 @@
     await Img.renderToCanvas($('editor-canvas'), page.rawDataUrl, {
       filter: state.editorFilter,
       rotation: state.editorRotation,
+      quad: state.editorQuad,
       crop: state.editorCrop,
       maxDim: 1100
     });
@@ -1772,14 +1993,16 @@
     if (!page) return;
     page.filter = state.editorFilter;
     page.rotation = state.editorRotation;
+    page.quad = state.editorQuad;
     page.crop = Object.assign({}, state.editorCrop);
     page.note = $('input-page-note').value.trim();
     page.displayDataUrl = await Img.processPage(page.rawDataUrl, {
       filter: page.filter,
       rotation: page.rotation,
+      quad: page.quad,
       crop: page.crop,
-      maxDim: 1600
-    }, 0.85);
+      maxDim: 2000
+    }, 0.90);
     await persistActiveDoc();
     $('modal-editor').classList.add('hidden');
     renderWorkspace();
@@ -2472,12 +2695,14 @@
         const b64 = await blobToBase64(blob);
         if (action === 'share') {
           const ok = window.AndroidBridge.sharePdf(b64, fileName);
+          if (ok) clearStickyFilter(doc);
           status.textContent = ok
             ? `Opened share sheet for ${fileName} (${Math.round(blob.size / 1024)} KB)`
             : 'Could not open share sheet.';
         } else {
           const res = window.AndroidBridge.savePdf(b64, fileName);
           if (res && res.startsWith('OK:')) {
+            clearStickyFilter(doc);
             status.textContent = `Saved to ${res.slice(3)} (${Math.round(blob.size / 1024)} KB)`;
             toast('PDF saved to Downloads/FolioScan');
           } else {
@@ -2491,6 +2716,7 @@
         const file = new File([blob], fileName, { type: 'application/pdf' });
         if (navigator.canShare({ files: [file] })) {
           await navigator.share({ title: doc.title || 'FolioScan PDF', files: [file] });
+          clearStickyFilter(doc);
           status.textContent = `Shared ${fileName} (${Math.round(blob.size / 1024)} KB)`;
           return;
         }
@@ -2504,6 +2730,7 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 4000);
+      clearStickyFilter(doc);
       status.textContent = `Saved ${fileName} (${Math.round(blob.size / 1024)} KB)`;
       toast('PDF exported successfully');
     } catch (err) {
@@ -2644,23 +2871,179 @@
       state.camTargetSlot = (meta.spreadNumber - 1) * 2 + 1;
       updateCameraSlotUI();
     });
+    // Tap-to-focus on live camera preview
+    $('camera-video').addEventListener('click', async (e) => {
+      if (!state.stream) return;
+      showFocusRingAt(e.clientX, e.clientY);
+      const track = state.stream.getVideoTracks()[0];
+      if (!track || typeof track.applyConstraints !== 'function') return;
+      const video = $('camera-video');
+      const rect = video.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      try {
+        const caps = track.getCapabilities ? track.getCapabilities() : {};
+        const adv = { pointsOfInterest: [{ x: nx, y: ny }] };
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes('single-shot')) {
+          adv.focusMode = 'single-shot';
+        }
+        await track.applyConstraints({ advanced: [adv] });
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+          setTimeout(() => {
+            if (state.stream && track.readyState === 'live') {
+              track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+            }
+          }, 1200);
+        }
+      } catch (_) {}
+    });
+
     $('btn-cam-shutter').addEventListener('click', async () => {
       if (!state.stream) {
         $('input-native-camera').click();
         return;
       }
-      const raw = Img.captureVideoFrame($('camera-video'), 1800, 0.88);
-      await showShotReview(raw);
+      const btn = $('btn-cam-shutter');
+      btn.disabled = true;
+      try {
+        let raw = null;
+        if (state.imageCapture && typeof state.imageCapture.takePhoto === 'function') {
+          try {
+            const blob = await state.imageCapture.takePhoto();
+            raw = await Img.blobToDataUrl(blob, 2200, 0.92);
+          } catch (_) {
+            raw = null;
+          }
+        }
+        if (!raw) {
+          raw = Img.captureVideoFrame($('camera-video'), 2200, 0.92);
+        }
+        await showShotReview(raw);
+      } finally {
+        btn.disabled = false;
+      }
     });
+
     $('cam-filter-strip').addEventListener('click', async (e) => {
       const chip = e.target.closest('.filter-chip[data-filter]');
       if (!chip) return;
       state.pendingShotFilter = chip.dataset.filter;
-      document.querySelectorAll('#cam-filter-strip .filter-chip[data-filter]').forEach((c) => {
-        c.classList.toggle('active', c === chip);
-      });
+      // Persist selected color option until the user changes it or exports the file
+      setStickyFilter(state.pendingShotFilter);
+      updateCamReviewChips();
       await renderShotPreview();
     });
+
+    $('btn-cam-autocrop').addEventListener('click', async () => {
+      if (!state.pendingShotRaw) return;
+      if (!state.pendingShotQuad) {
+        const detected = await Img.detectDocumentQuad(state.pendingShotRaw).catch(() => null);
+        if (detected) {
+          state.pendingShotQuad = detected;
+          state.pendingAutoCrop = true;
+          toast('Edges auto-straightened');
+        } else {
+          // Open manual corner editor seeded with inset frame if auto-detect wasn't sure
+          state.pendingShotQuad = defaultInsetQuad();
+          state.camEdgeEditing = true;
+          toast('Drag the 4 corners onto the page edges');
+        }
+      } else {
+        state.pendingAutoCrop = !state.pendingAutoCrop;
+      }
+      updateCamReviewChips();
+      await renderShotPreview();
+    });
+
+    $('btn-cam-adjust-edges').addEventListener('click', async () => {
+      if (!state.pendingShotRaw) return;
+      if (!state.pendingShotQuad) {
+        const detected = await Img.detectDocumentQuad(state.pendingShotRaw).catch(() => null);
+        state.pendingShotQuad = detected || defaultInsetQuad();
+      }
+      state.camEdgeEditing = !state.camEdgeEditing;
+      updateCamReviewChips();
+      await renderShotPreview();
+    });
+
+    $('btn-edge-auto').addEventListener('click', async () => {
+      if (!state.pendingShotRaw) return;
+      const detected = await Img.detectDocumentQuad(state.pendingShotRaw).catch(() => null);
+      if (detected) {
+        state.pendingShotQuad = detected;
+        state.pendingAutoCrop = true;
+        toast('Snapped to detected page edges');
+      } else {
+        state.pendingShotQuad = Img.rotateQuad(defaultInsetQuad(), -state.pendingShotRotation);
+        toast('Could not find clear edges — drag corners manually');
+      }
+      positionQuadOverlay();
+    });
+
+    $('btn-edge-full').addEventListener('click', async () => {
+      state.pendingShotQuad = null;
+      state.pendingAutoCrop = false;
+      state.camEdgeEditing = false;
+      hideQuadOverlay();
+      updateCamReviewChips();
+      await renderShotPreview();
+      toast('Using full photo');
+    });
+
+    $('btn-edge-apply').addEventListener('click', async () => {
+      state.pendingAutoCrop = Boolean(state.pendingShotQuad);
+      state.camEdgeEditing = false;
+      hideQuadOverlay();
+      updateCamReviewChips();
+      await renderShotPreview();
+    });
+
+    // Drag any of the 4 corner handles smoothly via Pointer Events (touch & mouse)
+    let activeCornerIdx = -1;
+    let dragOverlayRect = null;
+    $('cam-quad-overlay').querySelectorAll('.quad-handle').forEach((handle) => {
+      handle.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        activeCornerIdx = Number(handle.dataset.corner);
+        dragOverlayRect = $('cam-quad-overlay').getBoundingClientRect();
+        if (!state.pendingShotQuad) {
+          state.pendingShotQuad = Img.rotateQuad(defaultInsetQuad(), -state.pendingShotRotation);
+        }
+        try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      handle.addEventListener('pointermove', (e) => {
+        if (activeCornerIdx < 0 || !dragOverlayRect) return;
+        e.preventDefault();
+        const nx = Math.max(0, Math.min(1, (e.clientX - dragOverlayRect.left) / dragOverlayRect.width));
+        const ny = Math.max(0, Math.min(1, (e.clientY - dragOverlayRect.top) / dragOverlayRect.height));
+        const currentRot = getActivePreviewQuadRotated() || defaultInsetQuad();
+        currentRot[activeCornerIdx] = { x: nx, y: ny };
+        // Update SVG & handle visuals immediately without re-ordering mid-drag
+        const polyPts = currentRot.map((p) => `${(p.x * 100).toFixed(2)},${(p.y * 100).toFixed(2)}`).join(' ');
+        $('cam-quad-poly').setAttribute('points', polyPts);
+        handle.style.left = `${(nx * 100).toFixed(2)}%`;
+        handle.style.top = `${(ny * 100).toFixed(2)}%`;
+        state.pendingShotQuad = Img.rotateQuad(currentRot, -state.pendingShotRotation);
+      });
+      const endDrag = () => {
+        if (activeCornerIdx < 0) return;
+        activeCornerIdx = -1;
+        dragOverlayRect = null;
+        if (state.pendingShotQuad) {
+          const ordered = Img.orderQuad(state.pendingShotQuad);
+          if (ordered) state.pendingShotQuad = ordered;
+        }
+        positionQuadOverlay();
+      };
+      handle.addEventListener('pointerup', endDrag);
+      handle.addEventListener('pointercancel', endDrag);
+    });
+
+    window.addEventListener('resize', () => {
+      if (state.camEdgeEditing) positionQuadOverlay();
+    });
+
     $('btn-cam-rotate').addEventListener('click', async () => {
       state.pendingShotRotation = (state.pendingShotRotation + 90) % 360;
       await renderShotPreview();
@@ -2833,10 +3216,12 @@
     });
     $('btn-editor-rot-l').addEventListener('click', async () => {
       state.editorRotation = (state.editorRotation - 90 + 360) % 360;
+      if (state.editorQuad) state.editorQuad = Img.rotateQuad(state.editorQuad, -90);
       await renderEditorCanvas();
     });
     $('btn-editor-rot-r').addEventListener('click', async () => {
       state.editorRotation = (state.editorRotation + 90) % 360;
+      if (state.editorQuad) state.editorQuad = Img.rotateQuad(state.editorQuad, 90);
       await renderEditorCanvas();
     });
     $('btn-editor-retake').addEventListener('click', () => {
