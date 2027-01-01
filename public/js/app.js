@@ -203,7 +203,7 @@
     else state.docs.unshift(state.activeDoc);
   }
 
-  function schedulePersistActiveDoc(delayMs = 260) {
+  function schedulePersistActiveDoc(delayMs = 180) {
     if (!state.activeDoc) return;
     state.persistDirty = true;
     const idx = state.docs.findIndex((d) => d.id === state.activeDoc.id);
@@ -213,25 +213,45 @@
     state.persistTimer = setTimeout(() => {
       state.persistTimer = null;
       if (state.persistDirty && state.activeDoc) {
-        persistActiveDoc().catch((err) => console.warn('Background save failed:', err));
+        state.persistDirty = false;
+        const saver = typeof Store.saveDocMeta === 'function'
+          ? Store.saveDocMeta(state.activeDoc)
+          : Store.saveDoc(state.activeDoc);
+        saver.catch((err) => console.warn('Background meta save failed:', err));
       }
     }, delayMs);
   }
 
   async function flushPersistActiveDoc() {
     if (state.persistTimer || state.persistDirty) {
-      await persistActiveDoc();
+      if (state.persistTimer) {
+        clearTimeout(state.persistTimer);
+        state.persistTimer = null;
+      }
+      state.persistDirty = false;
+      if (state.activeDoc) {
+        const saver = typeof Store.saveDocMeta === 'function'
+          ? Store.saveDocMeta(state.activeDoc)
+          : Store.saveDoc(state.activeDoc);
+        await saver;
+      }
     }
   }
 
   window.addEventListener('pagehide', () => {
     if (state.persistDirty && state.activeDoc) {
-      Store.saveDoc(state.activeDoc).catch(() => {});
+      const saver = typeof Store.saveDocMeta === 'function'
+        ? Store.saveDocMeta(state.activeDoc)
+        : Store.saveDoc(state.activeDoc);
+      saver.catch(() => {});
     }
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden' && state.persistDirty && state.activeDoc) {
-      Store.saveDoc(state.activeDoc).catch(() => {});
+      const saver = typeof Store.saveDocMeta === 'function'
+        ? Store.saveDocMeta(state.activeDoc)
+        : Store.saveDoc(state.activeDoc);
+      saver.catch(() => {});
     }
   });
 
@@ -486,13 +506,53 @@
      Workspace Rendering
      ---------------------------------------------------------------- */
   async function openDocument(docId) {
-    const doc = state.docs.find((d) => d.id === docId) || (await Store.getDoc(docId));
-    if (!doc) return;
-    state.activeDoc = doc;
-    state.swapSourceId = null;
-    $('input-doc-title').value = doc.title || '';
-    showView('view-workspace');
-    renderWorkspace();
+    const cachedMeta = state.docs.find((d) => d.id === docId) || null;
+    if (cachedMeta) {
+      state.activeDoc = cachedMeta;
+      state.swapSourceId = null;
+      $('input-doc-title').value = cachedMeta.title || '';
+      showView('view-workspace');
+      renderWorkspace();
+    }
+    const fullDoc = await Store.getDoc(docId);
+    if (!fullDoc) return;
+    // If migrating from legacy v1/v2 inline format, migrate once cleanly to v3 split store
+    const needsMigration = (fullDoc.pages || []).some(
+      (p) => p && p.type !== 'blank' && !p.hasExternalImages && (p.rawDataUrl || p.displayDataUrl)
+    );
+    if (cachedMeta) {
+      // Only hydrate onto the live doc if it's still the active doc; merge by id so concurrent drags/edits are kept
+      if (state.activeDoc && state.activeDoc.id === docId) {
+        const loadedById = new Map((fullDoc.pages || []).filter(Boolean).map((p) => [p.id, p]));
+        for (const p of (state.activeDoc.pages || [])) {
+          if (!p || p.type === 'blank') continue;
+          const src = loadedById.get(p.id);
+          if (src) {
+            if (!p.rawDataUrl && src.rawDataUrl) p.rawDataUrl = src.rawDataUrl;
+            if (!p.displayDataUrl && src.displayDataUrl) p.displayDataUrl = src.displayDataUrl;
+            if (src.hasExternalImages) p.hasExternalImages = true;
+          }
+        }
+      } else {
+        return;
+      }
+    } else {
+      state.activeDoc = fullDoc;
+      const idx = state.docs.findIndex((d) => d.id === fullDoc.id);
+      if (idx >= 0) state.docs[idx] = fullDoc;
+      else state.docs.unshift(fullDoc);
+      state.swapSourceId = null;
+      $('input-doc-title').value = fullDoc.title || '';
+      showView('view-workspace');
+      renderWorkspace();
+    }
+    if (needsMigration) {
+      setTimeout(() => {
+        if (state.activeDoc && state.activeDoc.id === fullDoc.id) {
+          Store.saveDoc(state.activeDoc).catch(() => {});
+        }
+      }, 400);
+    }
   }
 
   function renderWorkspace() {
@@ -1703,6 +1763,9 @@
     updateCameraCapturedPreview();
     updateCamReviewChips();
 
+    // Render instant preview immediately BEFORE edge detection completes
+    await renderShotPreview();
+
     // Auto-detect rectangular page edges & straighten cleanly
     try {
       const detected = await Img.detectDocumentQuad(rawDataUrl);
@@ -1711,18 +1774,19 @@
         state.pendingShotQuad = detected;
         state.pendingAutoCrop = true;
         toast('Edges auto-straightened');
+        updateCamReviewChips();
+        await renderShotPreview();
       } else {
         state.pendingShotQuad = null;
         state.pendingAutoCrop = false;
+        updateCamReviewChips();
       }
     } catch (err) {
       console.warn('Auto-edge detect skipped:', err);
       state.pendingShotQuad = null;
       state.pendingAutoCrop = false;
+      updateCamReviewChips();
     }
-
-    updateCamReviewChips();
-    await renderShotPreview();
   }
 
   async function renderShotPreview() {
@@ -1732,7 +1796,8 @@
       filter: state.camEdgeEditing ? 'original' : state.pendingShotFilter,
       rotation: state.pendingShotRotation,
       quad: applyQuad ? getActivePreviewQuadRotated() : null,
-      maxDim: 1280
+      maxDim: 800,
+      skipSharpen: true
     });
     if (state.camEdgeEditing) {
       positionQuadOverlay();
@@ -1765,8 +1830,8 @@
       filter: state.pendingShotFilter,
       rotation: state.pendingShotRotation,
       quad: appliedQuad,
-      maxDim: 1800
-    }, 0.86);
+      maxDim: 1600
+    }, 0.84);
 
     if (state.retakePageId) {
       const targetId = state.retakePageId;
@@ -1782,8 +1847,9 @@
         target.rotation = state.pendingShotRotation;
         target.quad = appliedQuad;
         target.crop = { top: 0, bottom: 0, left: 0, right: 0 };
+        target.hasExternalImages = true;
+        Store.savePageAndMeta(doc, target).catch((err) => console.warn('Page save failed:', err));
       }
-      schedulePersistActiveDoc(150);
       state.retakePageId = null;
       state.retakeFromTray = false;
       state.savedCamTargetSlot = null;
@@ -1815,6 +1881,7 @@
       rawDataUrl: state.pendingShotRaw,
       displayDataUrl,
       thumbDataUrl,
+      hasExternalImages: true,
       createdAt: Date.now()
     };
 
@@ -1829,7 +1896,7 @@
     }
 
     state.camSessionCount += 1;
-    schedulePersistActiveDoc(180);
+    Store.savePageAndMeta(doc, newPage).catch((err) => console.warn('Page save failed:', err));
 
     if (keepGoing) {
       returnToLiveCamera();
@@ -1848,14 +1915,14 @@
     const activeFilter = getStickyFilter(doc);
 
     if (retakeId) {
-      const raw = await Img.fileToDataUrl(arr[0], 1920, 0.88);
+      const raw = await Img.fileToDataUrl(arr[0], 1760, 0.85);
       if (!$('modal-camera').classList.contains('hidden')) {
         await showShotReview(raw);
       } else {
         const page = (doc.pages || []).find((p) => p && p.id === retakeId);
         if (page) {
           const detected = await Img.detectDocumentQuad(raw).catch(() => null);
-          const processed = await Img.processPageWithThumb(raw, { filter: activeFilter, quad: detected, maxDim: 1800 }, 0.86);
+          const processed = await Img.processPageWithThumb(raw, { filter: activeFilter, quad: detected, maxDim: 1600 }, 0.84);
           page.type = 'image';
           page.rawDataUrl = raw;
           page.quad = detected;
@@ -1864,8 +1931,9 @@
           page.filter = activeFilter;
           page.rotation = 0;
           page.crop = { top: 0, bottom: 0, left: 0, right: 0 };
+          page.hasExternalImages = true;
           renderWorkspace();
-          schedulePersistActiveDoc(150);
+          Store.savePageAndMeta(doc, page).catch((err) => console.warn('Page save failed:', err));
           toast(detected ? 'Photo replaced & auto-straightened' : 'Photo replaced');
         }
       }
@@ -1875,7 +1943,7 @@
 
     // If camera modal is open and single photo chosen, show review step
     if (!$('modal-camera').classList.contains('hidden') && arr.length === 1) {
-      const raw = await Img.fileToDataUrl(arr[0], 1920, 0.88);
+      const raw = await Img.fileToDataUrl(arr[0], 1760, 0.85);
       await showShotReview(raw);
       return;
     }
@@ -1885,12 +1953,12 @@
       const file = arr[i];
       if (arr.length > 1) toast(`Adding photo ${i + 1} / ${arr.length}…`);
       else toast('Adding photo…');
-      const raw = await Img.fileToDataUrl(file, 1920, 0.88);
+      const raw = await Img.fileToDataUrl(file, 1760, 0.85);
       const detected = await Img.detectDocumentQuad(raw).catch(() => null);
       const { displayDataUrl, thumbDataUrl } = await Img.processPageWithThumb(
         raw,
-        { filter: activeFilter, quad: detected, maxDim: 1800 },
-        0.86
+        { filter: activeFilter, quad: detected, maxDim: 1600 },
+        0.84
       );
       const newPage = {
         id: makeId('pg'),
@@ -1903,6 +1971,7 @@
         rawDataUrl: raw,
         displayDataUrl,
         thumbDataUrl,
+        hasExternalImages: true,
         createdAt: Date.now()
       };
       if (doc.mode === 'book') {
@@ -1912,10 +1981,10 @@
       } else {
         doc.pages = BM.insertAtSlot(doc.pages, newPage, null, false);
       }
+      Store.savePageAndMeta(doc, newPage).catch((err) => console.warn('Page save failed:', err));
     }
     state.pendingImportSlot = null;
     renderWorkspace();
-    schedulePersistActiveDoc(150);
     if (!$('modal-camera').classList.contains('hidden')) {
       updateCameraSlotUI();
     }
@@ -2133,12 +2202,14 @@
       rotation: state.editorRotation,
       quad: state.editorQuad,
       crop: state.editorCrop,
-      maxDim: 1100
+      maxDim: 800,
+      skipSharpen: true
     });
   }
 
   async function saveEditor() {
-    const page = state.activeDoc && state.activeDoc.pages.find((p) => p && p.id === state.editorPageId);
+    const doc = state.activeDoc;
+    const page = doc && doc.pages.find((p) => p && p.id === state.editorPageId);
     if (!page) return;
     page.filter = state.editorFilter;
     page.rotation = state.editorRotation;
@@ -2150,13 +2221,14 @@
       rotation: page.rotation,
       quad: page.quad,
       crop: page.crop,
-      maxDim: 1800
-    }, 0.86);
+      maxDim: 1600
+    }, 0.84);
     page.displayDataUrl = processed.displayDataUrl;
     page.thumbDataUrl = processed.thumbDataUrl;
+    page.hasExternalImages = true;
     $('modal-editor').classList.add('hidden');
     renderWorkspace();
-    schedulePersistActiveDoc(150);
+    Store.savePageAndMeta(doc, page).catch((err) => console.warn('Page save failed:', err));
     toast('Page changes saved');
   }
 

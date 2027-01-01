@@ -773,38 +773,43 @@
 
   function applyUnsharpMask(d, width, height, amount) {
     if (!amount || amount <= 0 || width < 8 || height < 8) return;
-    // Copy luma-ish RGB into compact buffer for 3×3 blur kernel
-    const src = new Uint8ClampedArray(d);
-    const rowStride = width * 4;
+    // Fast single-channel luma sharpen (avoids 3× per-channel float math & cuts time ~4×)
+    const count = width * height;
+    const luma = new Uint8Array(count);
+    for (let p = 0, i = 0; p < count; p++, i += 4) {
+      luma[p] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+    }
+    const amt = Math.round(amount * 256);
     for (let y = 1; y < height - 1; y++) {
-      let i = (y * width + 1) * 4;
+      const row = y * width;
       for (let x = 1; x < width - 1; x++) {
-        // Fast cross + center box approximation (1,1,2,1,1 / 6) -> crisp without halos
-        const u = i - rowStride;
-        const dn = i + rowStride;
-        for (let c = 0; c < 3; c++) {
-          const orig = src[i + c];
-          const avg = (src[u + c] + src[dn + c] + src[i - 4 + c] + src[i + 4 + c] + orig * 2) * 0.1666667;
-          const diff = orig - avg;
-          // Ignore tiny sensor noise (dead-zone) so paper background stays clean
-          if (diff > 2.2 || diff < -2.2) {
-            const v = orig + diff * amount;
-            d[i + c] = v < 0 ? 0 : v > 255 ? 255 : v | 0;
-          }
+        const p = row + x;
+        const c = luma[p];
+        const avg = (luma[p - width] + luma[p + width] + luma[p - 1] + luma[p + 1]) >> 2;
+        const diff = c - avg;
+        if (diff > 3 || diff < -3) {
+          const delta = (diff * amt) >> 8;
+          const i = p * 4;
+          const r = d[i] + delta;
+          const g = d[i + 1] + delta;
+          const b = d[i + 2] + delta;
+          d[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+          d[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+          d[i + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
         }
-        i += 4;
       }
     }
   }
 
-  function applyFilterToContext(ctx, width, height, filter) {
+  function applyFilterToContext(ctx, width, height, filter, skipSharpen = false) {
     const mode = filter || 'original';
+    if (mode === 'original' && skipSharpen) return;
+
     const imgData = ctx.getImageData(0, 0, width, height);
     const d = imgData.data;
 
     if (mode === 'original') {
-      // Subtle clarity sharpen so text stays crisp even in Original mode
-      applyUnsharpMask(d, width, height, 0.42);
+      applyUnsharpMask(d, width, height, 0.38);
       ctx.putImageData(imgData, 0, 0);
       return;
     }
@@ -812,53 +817,73 @@
     if (mode === 'gray') {
       const { low, high } = computeLumPercentiles(d, 0.015, 0.985);
       const span = Math.max(1, high - low);
-      for (let i = 0; i < d.length; i += 4) {
-        const rawLum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const norm = Math.max(0, Math.min(1, (rawLum - low) / span));
-        // Gentle S-curve + slight paper lift for clear, non-muddy grayscale
+      // Precompute 256-entry LUT instead of calling Math.pow millions of times!
+      const lut = new Uint8Array(256);
+      for (let v = 0; v < 256; v++) {
+        const norm = v <= low ? 0 : v >= high ? 1 : (v - low) / span;
         const lifted = Math.pow(norm, 0.92);
-        const g = Math.min(255, Math.max(0, Math.round((lifted - 0.5) * 1.18 * 255 + 130)));
+        const g = Math.round((lifted - 0.5) * 1.18 * 255 + 130);
+        lut[v] = g < 0 ? 0 : g > 255 ? 255 : g;
+      }
+      for (let i = 0; i < d.length; i += 4) {
+        const rawLum = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+        const g = lut[rawLum];
         d[i] = d[i + 1] = d[i + 2] = g;
       }
-      applyUnsharpMask(d, width, height, 0.58);
+      if (!skipSharpen) applyUnsharpMask(d, width, height, 0.54);
     } else if (mode === 'bw') {
-      // High-contrast document scan threshold using percentile-aware lift
       let sum = 0;
       const step = 4 * 8;
       let count = 0;
       for (let i = 0; i < d.length; i += step) {
-        sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        sum += (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
         count++;
       }
       const mean = count ? sum / count : 140;
-      const thresh = Math.max(88, Math.min(202, mean * 0.90));
+      const thresh = Math.max(88, Math.min(202, mean * 0.90)) | 0;
+      const lut = new Uint8Array(256);
+      for (let v = 0; v < 256; v++) {
+        lut[v] = v > thresh ? 255 : v > thresh - 28 ? Math.round(((v - (thresh - 28)) / 28) * 255) : 14;
+      }
       for (let i = 0; i < d.length; i += 4) {
-        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const v = lum > thresh ? 255 : lum > thresh - 28 ? Math.round(((lum - (thresh - 28)) / 28) * 255) : 14;
+        const lum = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+        const v = lut[lum];
         d[i] = d[i + 1] = d[i + 2] = v;
       }
-      applyUnsharpMask(d, width, height, 0.25);
     } else if (mode === 'magic') {
-      // Document Magic Color: dynamic-range stretch + bright paper + crisp ink/color
       const { low, high } = computeLumPercentiles(d, 0.012, 0.988);
       const scale = 255 / Math.max(1, high - low);
-      for (let i = 0; i < d.length; i += 4) {
-        let r = (d[i] - low) * scale;
-        let g = (d[i + 1] - low) * scale;
-        let b = (d[i + 2] - low) * scale;
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        const boost = lum > 158 ? 1.12 : 1.02;
-        r = (r - 120) * 1.18 * boost + 128;
-        g = (g - 120) * 1.18 * boost + 128;
-        b = (b - 120) * 1.18 * boost + 128;
-        d[i] = Math.min(255, Math.max(0, Math.round(r)));
-        d[i + 1] = Math.min(255, Math.max(0, Math.round(g)));
-        d[i + 2] = Math.min(255, Math.max(0, Math.round(b)));
+      // Precompute two 256-entry LUTs (normal vs bright paper lift)
+      const lutLo = new Uint8Array(256);
+      const lutHi = new Uint8Array(256);
+      for (let v = 0; v < 256; v++) {
+        const stretched = (v - low) * scale;
+        const lo = Math.round((stretched - 120) * 1.18 * 1.02 + 128);
+        const hi = Math.round((stretched - 120) * 1.18 * 1.12 + 128);
+        lutLo[v] = lo < 0 ? 0 : lo > 255 ? 255 : lo;
+        lutHi[v] = hi < 0 ? 0 : hi > 255 ? 255 : hi;
       }
-      applyUnsharpMask(d, width, height, 0.62);
+      const hiCut = Math.min(255, Math.max(0, Math.round(low + 158 / scale)));
+      for (let i = 0; i < d.length; i += 4) {
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const lum = (r * 77 + g * 150 + b * 29) >> 8;
+        const lut = lum > hiCut ? lutHi : lutLo;
+        d[i] = lut[r];
+        d[i + 1] = lut[g];
+        d[i + 2] = lut[b];
+      }
+      if (!skipSharpen) applyUnsharpMask(d, width, height, 0.56);
     }
 
     ctx.putImageData(imgData, 0, 0);
+  }
+
+  function isNearlyFullFrame(quad) {
+    if (!Array.isArray(quad) || quad.length !== 4) return true;
+    const area = polygonArea(quad);
+    return area >= 0.955;
   }
 
   /**
@@ -871,29 +896,33 @@
       rotation = 0,
       quad = null,
       crop = { top: 0, bottom: 0, left: 0, right: 0 },
-      maxDim = 2000
+      maxDim = 1600,
+      skipSharpen = false
     } = options;
 
     const img = await loadImage(rawDataUrl);
     const rot = ((rotation % 360) + 360) % 360;
     const swapped = rot === 90 || rot === 270;
 
-    // 1. Rotate into temp canvas
-    const rotW = swapped ? img.height : img.width;
-    const rotH = swapped ? img.width : img.height;
+    // 1. Rotate AND pre-scale down to maxDim before pixel warping/filtering (huge mobile speedup!)
+    const rawRotW = swapped ? img.height : img.width;
+    const rawRotH = swapped ? img.width : img.height;
+    const preScale = Math.min(1, maxDim / Math.max(rawRotW, rawRotH));
+    const rotW = Math.max(1, Math.round(rawRotW * preScale));
+    const rotH = Math.max(1, Math.round(rawRotH * preScale));
     const rotCanvas = document.createElement('canvas');
     rotCanvas.width = rotW;
     rotCanvas.height = rotH;
     const rctx = rotCanvas.getContext('2d');
     rctx.imageSmoothingEnabled = true;
-    rctx.imageSmoothingQuality = 'high';
+    rctx.imageSmoothingQuality = skipSharpen ? 'medium' : 'high';
     rctx.translate(rotW / 2, rotH / 2);
     rctx.rotate((rot * Math.PI) / 180);
-    rctx.drawImage(img, -img.width / 2, -img.height / 2);
+    rctx.drawImage(img, -img.width * preScale / 2, -img.height * preScale / 2, img.width * preScale, img.height * preScale);
 
-    // 2. Optional perspective quad warp (straightens tilted pages into a clean rectangle)
+    // 2. Optional perspective quad warp (skip when already ~full frame)
     let workingCanvas = rotCanvas;
-    if (Array.isArray(quad) && quad.length === 4 && isValidQuad(quad, 0.08, 1.0)) {
+    if (Array.isArray(quad) && quad.length === 4 && !isNearlyFullFrame(quad) && isValidQuad(quad, 0.08, 1.0)) {
       const ordered = orderQuad(quad);
       if (ordered) {
         workingCanvas = warpPerspective(rotCanvas, ordered, maxDim);
@@ -917,13 +946,13 @@
     canvas.height = dh;
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
+    ctx.imageSmoothingQuality = skipSharpen ? 'medium' : 'high';
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, dw, dh);
     ctx.drawImage(workingCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
 
-    // 4. Apply clarity sharpening & enhancement filter
-    applyFilterToContext(ctx, dw, dh, filter);
+    // 4. Apply LUT filter & optional clarity sharpening
+    applyFilterToContext(ctx, dw, dh, filter, skipSharpen);
     return canvas;
   }
 
