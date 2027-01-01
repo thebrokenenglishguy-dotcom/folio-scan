@@ -221,24 +221,35 @@
    * Moves `sourceId` directly into a chosen Spread # (1-based) and Side ('left'|'right').
    * Swaps cleanly with whatever occupies that slot so other spreads stay intact.
    */
-  function moveToSpreadSlot(pages, sourceId, spreadNumber, side, coverOnRight) {
+  function moveToSpreadSlot(pages, sourceId, spreadNumber, side) {
     const srcIdx = findIndexById(pages, sourceId);
     if (srcIdx < 0) return pages.slice();
     const targetIdx = (spreadNumber - 1) * 2 + (side === 'right' ? 1 : 0);
-    if (coverOnRight && targetIdx === 0) {
-      return swapSlots(pages, srcIdx, 1);
-    }
     return swapSlots(pages, srcIdx, targetIdx);
   }
 
-  function removePageById(pages, id, mode, coverOnRight) {
+  function setBlankAtSlot(pages, slotIndex, label) {
+    const next = Array.isArray(pages) ? pages.slice() : [];
+    ensureLength(next, slotIndex);
+    next[slotIndex] = createBlankPage(label || 'White page');
+    return trimTrailingNulls(next);
+  }
+
+  function removeSpread(pages, leftIndex) {
+    const next = Array.isArray(pages) ? pages.slice() : [];
+    if (leftIndex < 0 || leftIndex >= next.length) return trimTrailingNulls(next);
+    next.splice(leftIndex, 2);
+    return trimTrailingNulls(next);
+  }
+
+  function removePageById(pages, id, mode) {
     const idx = findIndexById(pages, id);
     if (idx < 0) return pages.slice();
     const next = pages.slice();
     if (mode === 'book') {
       // Leave slot empty (null) so later left/right spreads don't abruptly flip sides!
+      // Trailing nulls are trimmed automatically, removing trailing empty spreads.
       next[idx] = null;
-      if (coverOnRight && next.length > 0) next[0] = null;
       return trimTrailingNulls(next);
     }
     next.splice(idx, 1);
@@ -338,6 +349,8 @@
     swapById,
     placeRelative,
     moveToSpreadSlot,
+    setBlankAtSlot,
+    removeSpread,
     removePageById,
     moveSinglePage,
     toggleCoverOnRight,

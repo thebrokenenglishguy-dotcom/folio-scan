@@ -106,7 +106,7 @@
         </section>
 
         <footer class="library-footer">
-          <span id="app-version-label">FolioScan v1.2.0</span>
+          <span id="app-version-label">FolioScan v1.2.1</span>
           <button id="btn-check-updates" class="btn btn-text btn-sm" type="button">Check for updates</button>
         </footer>
       </main>
@@ -504,6 +504,28 @@
           <button id="btn-export-share" class="btn btn-secondary hidden" type="button">Share PDF</button>
           <button id="btn-export-download" class="btn btn-primary btn-block" type="button">Download PDF</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLOT ACTION SHEET (Cover Left / Empty / Blank Slot) -->
+  <div id="modal-slot" class="modal sheet-backdrop hidden" role="dialog" aria-modal="true" aria-label="Slot options">
+    <div class="sheet">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h2 id="slot-modal-title">Page Slot</h2>
+        <button id="btn-slot-close" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <p id="slot-modal-desc" class="muted">Choose what to place in this slot, or remove extra blank space.</p>
+        <button id="btn-slot-camera" class="btn btn-primary btn-block" type="button">Scan Photo Here</button>
+        <button id="btn-slot-gallery" class="btn btn-secondary btn-block" type="button">Choose from Gallery</button>
+        <button id="btn-slot-white" class="btn btn-secondary btn-block" type="button">Use White Blank Page</button>
+        <button id="btn-slot-arrange" class="btn btn-secondary btn-block hidden" type="button">Arrange / Move Slot</button>
+        <button id="btn-slot-delete-page" class="btn btn-danger-ghost btn-block hidden" type="button">Delete This Blank Page</button>
+        <button id="btn-slot-delete-spread" class="btn btn-danger-ghost btn-block hidden" type="button">Delete Entire Empty Spread</button>
       </div>
     </div>
   </div>

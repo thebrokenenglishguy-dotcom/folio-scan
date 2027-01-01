@@ -10,8 +10,8 @@
   const DOC_URL = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents/app_config/update`;
 
   // Current installed app version (keep in sync with android/app/build.gradle)
-  const CURRENT_VERSION = '1.2.0';
-  const CURRENT_VERSION_CODE = 5;
+  const CURRENT_VERSION = '1.2.1';
+  const CURRENT_VERSION_CODE = 6;
 
   function readField(fields, key) {
     const f = fields && fields[key];

@@ -117,7 +117,8 @@
     down: '<svg viewBox="0 0 24 24" class="icon"><path d="m6 9 6 6 6-6"/></svg>',
     trash: '<svg viewBox="0 0 24 24" class="icon"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
     arrange: '<svg viewBox="0 0 24 24" class="icon"><path d="M2 6h8v12H2zM14 6h8v12h-8z"/></svg>',
-    grip: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>'
+    grip: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>',
+    close: '<svg viewBox="0 0 24 24" class="icon"><path d="M18 6 6 18M6 6l12 12"/></svg>'
   };
 
   /* ----------------------------------------------------------------
@@ -457,25 +458,31 @@
     pages.forEach((page, idx) => {
       const isSwapSrc = state.swapSourceId === page.id;
       const isSwapTgt = state.swapSourceId && !isSwapSrc;
+      const isBlank = page.type === 'blank';
 
       const card = document.createElement('article');
       card.className = 'page-card drop-target-zone' + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
       card.dataset.dropZone = 'single';
       card.dataset.pageId = page.id;
       card.dataset.slotIndex = String(idx);
-      card.dataset.isBlank = page.type === 'blank' ? 'true' : 'false';
+      card.dataset.isBlank = isBlank ? 'true' : 'false';
 
-      const mediaHtml = page.type === 'blank'
-        ? '<div class="page-blank-face">Blank Page<small style="font-size:0.65rem;opacity:0.75;text-transform:none;letter-spacing:0;">Drop photo here</small></div>'
+      const mediaHtml = isBlank
+        ? '<div class="page-blank-face">White Page<small>Tap or drop photo</small></div>'
         : `<img src="${page.displayDataUrl}" alt="Page ${idx + 1}" draggable="false">`;
+
+      const delBtnHtml = isBlank
+        ? `<button class="blank-del-btn" type="button" aria-label="Delete blank page" title="Delete blank page">${ICONS.close}</button>`
+        : '';
 
       card.innerHTML = `
         <div class="page-card-media">
           <span class="page-num-pill">P.${idx + 1}</span>
+          ${delBtnHtml}
           ${mediaHtml}
         </div>
         <div class="page-card-footer">
-          <span class="page-card-note">${escapeHtml(page.note || `Page ${idx + 1}`)}</span>
+          <span class="page-card-note">${escapeHtml(page.note || (isBlank ? 'White page' : `Page ${idx + 1}`))}</span>
           <div class="mini-btn-row">
             <button class="drag-grip" type="button" aria-label="Drag Page ${idx + 1}" title="Drag to move">${ICONS.grip}</button>
             <button class="mini-btn btn-up" type="button" aria-label="Move up" ${idx === 0 ? 'disabled' : ''}>${ICONS.up}</button>
@@ -489,8 +496,23 @@
       const gripEl = card.querySelector('.drag-grip');
       attachDraggable(card, mediaEl, gripEl, page, idx);
 
-      mediaEl.addEventListener('click', () => {
+      if (isBlank) {
+        card.querySelector('.blank-del-btn').addEventListener('click', async (e) => {
+          e.stopPropagation();
+          doc.pages = BM.removePageById(doc.pages, page.id, 'single');
+          await persistActiveDoc();
+          renderWorkspace();
+          toast('Blank page removed');
+        });
+      }
+
+      mediaEl.addEventListener('click', (e) => {
+        if (e.target.closest('.blank-del-btn')) return;
         if (dragState.suppressClick) return;
+        if (isBlank && !state.swapSourceId) {
+          openSlotModal(idx, page, null);
+          return;
+        }
         onPageTap(page.id);
       });
       card.querySelector('.btn-up').addEventListener('click', async () => {
@@ -509,6 +531,10 @@
     });
   }
 
+  function isSlotEmptyOrBlank(page) {
+    return !page || page.type === 'blank';
+  }
+
   function renderBookSpreads(doc, container) {
     container.innerHTML = '';
     const spreads = BM.buildSpreads(doc.pages || [], doc.coverOnRight);
@@ -518,7 +544,9 @@
       const block = document.createElement('section');
       block.className = 'spread-block';
 
-      const canSwap = !sp.isCoverSpacer && (sp.left || sp.right);
+      const bothBlankOrEmpty = isSlotEmptyOrBlank(sp.left) && isSlotEmptyOrBlank(sp.right);
+      const canDeleteSpread = bothBlankOrEmpty && spreads.length > 1;
+      const canSwap = Boolean(sp.left || sp.right);
       const headerLabel = sp.isCoverSpacer
         ? `Spread ${sp.spreadNumber} · Cover`
         : `Spread ${sp.spreadNumber}`;
@@ -526,10 +554,22 @@
       block.innerHTML = `
         <div class="spread-header">
           <span class="spread-title">${headerLabel}</span>
-          ${canSwap ? `<button class="spread-swap-btn" type="button">${ICONS.swap} Swap L ↔ R</button>` : ''}
+          <div class="spread-actions">
+            ${canDeleteSpread ? `<button class="spread-del-btn" type="button">${ICONS.trash} Delete</button>` : ''}
+            ${canSwap ? `<button class="spread-swap-btn" type="button">${ICONS.swap} Swap L ↔ R</button>` : ''}
+          </div>
         </div>
         <div class="open-book"></div>
       `;
+
+      if (canDeleteSpread) {
+        block.querySelector('.spread-del-btn').addEventListener('click', async () => {
+          doc.pages = BM.removeSpread(doc.pages, sp.leftIndex);
+          await persistActiveDoc();
+          renderWorkspace();
+          toast(`Removed empty Spread ${sp.spreadNumber}`);
+        });
+      }
 
       if (canSwap) {
         block.querySelector('.spread-swap-btn').addEventListener('click', async () => {
@@ -541,14 +581,14 @@
       }
 
       const bookEl = block.querySelector('.open-book');
-      bookEl.appendChild(createBookSlotEl(doc, sp.left, sp.leftIndex, 'left', sp.isCoverSpacer, pMap));
+      bookEl.appendChild(createBookSlotEl(doc, sp.left, sp.leftIndex, 'left', sp.isCoverSpacer, pMap, bothBlankOrEmpty && spreads.length > 1));
 
       const spine = document.createElement('div');
       spine.className = 'book-spine';
       spine.setAttribute('aria-hidden', 'true');
       bookEl.appendChild(spine);
 
-      bookEl.appendChild(createBookSlotEl(doc, sp.right, sp.rightIndex, 'right', false, pMap));
+      bookEl.appendChild(createBookSlotEl(doc, sp.right, sp.rightIndex, 'right', false, pMap, bothBlankOrEmpty && spreads.length > 1));
       container.appendChild(block);
     });
 
@@ -575,7 +615,7 @@
       renderWorkspace();
       const blocks = $('book-spreads').querySelectorAll('.spread-block');
       if (blocks.length) blocks[blocks.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
-      toast('Blank spread added — drag photos onto it!');
+      toast('White blank spread added — drag photos onto it!');
     });
 
     addRow.appendChild(scanSpreadBtn);
@@ -583,17 +623,12 @@
     container.appendChild(addRow);
   }
 
-  function createBookSlotEl(doc, page, slotIndex, side, isCoverSpacer, pMap) {
+  function createBookSlotEl(doc, page, slotIndex, side, isCoverLeft, pMap, canDeleteSpread) {
     const el = document.createElement('div');
-    if (isCoverSpacer) {
-      el.className = `book-slot ${side} cover-spacer`;
-      el.innerHTML = '<span>Inside Front Cover</span>';
-      return el;
-    }
-
     const sideLabel = side === 'left' ? 'LEFT' : 'RIGHT';
     const isSwapSrc = page && state.swapSourceId === page.id;
     const isSwapTgt = state.swapSourceId && !isSwapSrc;
+    const spreadLeftIdx = Math.floor(slotIndex / 2) * 2;
 
     el.className = `book-slot drop-target-zone ${side}` + (isSwapSrc ? ' swap-source' : '') + (isSwapTgt ? ' swap-target' : '');
     el.dataset.dropZone = 'book';
@@ -604,11 +639,13 @@
       el.dataset.isBlank = 'true';
       el.dataset.pageId = '';
       const spMeta = BM.getSpreadMeta(slotIndex);
+      const titleText = isCoverLeft ? 'Inside Cover' : `${sideLabel} Page`;
+      const hintText = isCoverLeft ? 'Photo or white page' : `Spread ${spMeta.spreadNumber} · Tap or drop`;
       el.innerHTML = `
         <button class="slot-empty" type="button">
           ${ICONS.plus}
-          <strong>${sideLabel} Page</strong>
-          <small>Spread ${spMeta.spreadNumber} · Tap or drop here</small>
+          <strong>${titleText}</strong>
+          <small>${hintText}</small>
         </button>
       `;
       el.querySelector('.slot-empty').addEventListener('click', async () => {
@@ -624,26 +661,32 @@
           }
           return;
         }
-        openCamera(slotIndex);
+        openSlotModal(slotIndex, null, canDeleteSpread ? spreadLeftIdx : null);
       });
       return el;
     }
 
     const pNum = pMap.get(page.id);
+    const isBlank = page.type === 'blank';
     el.dataset.pageId = page.id;
-    el.dataset.isBlank = page.type === 'blank' ? 'true' : 'false';
+    el.dataset.isBlank = isBlank ? 'true' : 'false';
 
-    const mediaHtml = page.type === 'blank'
-      ? '<div class="page-blank-face">Blank Page<small style="font-size:0.65rem;opacity:0.75;text-transform:none;letter-spacing:0;">Drop photo here</small></div>'
+    const mediaHtml = isBlank
+      ? '<div class="page-blank-face">White Page<small>Tap or drop photo</small></div>'
       : `<img src="${page.displayDataUrl}" alt="Page ${pNum} (${sideLabel})" draggable="false">`;
+
+    const delBtnHtml = isBlank
+      ? `<button class="blank-del-btn" type="button" aria-label="Delete blank page" title="Delete blank page">${ICONS.close}</button>`
+      : '';
 
     el.innerHTML = `
       <div class="slot-media">
         <span class="slot-side-badge">${sideLabel} · P.${pNum}</span>
+        ${delBtnHtml}
         ${mediaHtml}
       </div>
       <div class="slot-footer">
-        <span class="slot-page-caption">${escapeHtml(page.note || `Page ${pNum}`)}</span>
+        <span class="slot-page-caption">${escapeHtml(page.note || (isBlank ? 'White page' : `Page ${pNum}`))}</span>
         <div class="slot-footer-actions">
           <button class="drag-grip" type="button" aria-label="Drag Page ${pNum}" title="Drag to move">${ICONS.grip}</button>
           <button class="mini-btn accent btn-arr" type="button">Arrange</button>
@@ -655,12 +698,62 @@
     const gripEl = el.querySelector('.drag-grip');
     attachDraggable(el, mediaEl, gripEl, page, slotIndex);
 
-    mediaEl.addEventListener('click', () => {
+    if (isBlank) {
+      el.querySelector('.blank-del-btn').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        doc.pages = BM.removePageById(doc.pages, page.id, 'book');
+        await persistActiveDoc();
+        renderWorkspace();
+        toast('Blank page removed');
+      });
+    }
+
+    mediaEl.addEventListener('click', (e) => {
+      if (e.target.closest('.blank-del-btn')) return;
       if (dragState.suppressClick) return;
+      if (isBlank && !state.swapSourceId) {
+        openSlotModal(slotIndex, page, canDeleteSpread ? spreadLeftIdx : null);
+        return;
+      }
       onPageTap(page.id);
     });
     el.querySelector('.btn-arr').addEventListener('click', () => openArrangeModal(page.id));
     return el;
+  }
+
+  /* ----------------------------------------------------------------
+     Slot Action Sheet (Cover Left / Empty / White Blank Slots)
+     ---------------------------------------------------------------- */
+  function openSlotModal(slotIndex, existingPage, emptySpreadLeftIdx) {
+    const doc = state.activeDoc;
+    if (!doc) return;
+    const isBook = doc.mode === 'book';
+    const meta = BM.getSpreadMeta(slotIndex);
+    const isCoverLeft = isBook && doc.coverOnRight && slotIndex === 0;
+    const isBlankPage = Boolean(existingPage && existingPage.type === 'blank');
+
+    state.slotModalIndex = slotIndex;
+    state.slotModalPageId = existingPage ? existingPage.id : null;
+    state.slotModalSpreadLeftIdx = typeof emptySpreadLeftIdx === 'number' ? emptySpreadLeftIdx : null;
+
+    if (isCoverLeft) {
+      $('slot-modal-title').textContent = 'Inside Cover (Spread 1 · LEFT)';
+      $('slot-modal-desc').textContent = 'Add a cover/inside photo here, insert a clean white blank page, or drag any photo onto this spot.';
+    } else if (isBook) {
+      $('slot-modal-title').textContent = `Spread ${meta.spreadNumber} · ${meta.side.toUpperCase()} Page`;
+      $('slot-modal-desc').textContent = isBlankPage
+        ? 'Replace this white blank page with a photo, move it, or delete it.'
+        : 'Capture or upload a photo here, or place a white blank page.';
+    } else {
+      $('slot-modal-title').textContent = `White Blank Page (P.${slotIndex + 1})`;
+      $('slot-modal-desc').textContent = 'Replace this white page with a photo, move it, or delete it.';
+    }
+
+    $('btn-slot-white').classList.toggle('hidden', isBlankPage);
+    $('btn-slot-arrange').classList.toggle('hidden', !isBlankPage);
+    $('btn-slot-delete-page').classList.toggle('hidden', !isBlankPage);
+    $('btn-slot-delete-spread').classList.toggle('hidden', state.slotModalSpreadLeftIdx === null);
+    $('modal-slot').classList.remove('hidden');
   }
 
   async function onPageTap(pageId) {
@@ -2511,6 +2604,57 @@
     });
     $('btn-export-download').addEventListener('click', () => buildAndExportPdf('download'));
     $('btn-export-share').addEventListener('click', () => buildAndExportPdf('share'));
+
+    // Slot Action Sheet (Cover Left / Empty / White Blank Slots)
+    $('btn-slot-close').addEventListener('click', () => $('modal-slot').classList.add('hidden'));
+    $('modal-slot').addEventListener('click', (e) => {
+      if (e.target.id === 'modal-slot') $('modal-slot').classList.add('hidden');
+    });
+    $('btn-slot-camera').addEventListener('click', () => {
+      const idx = state.slotModalIndex;
+      const pid = state.slotModalPageId;
+      $('modal-slot').classList.add('hidden');
+      openCamera(pid ? null : idx, pid || null);
+    });
+    $('btn-slot-gallery').addEventListener('click', () => {
+      state.pendingImportSlot = state.slotModalPageId ? null : state.slotModalIndex;
+      state.retakePageId = state.slotModalPageId || null;
+      $('modal-slot').classList.add('hidden');
+      $('input-gallery').click();
+    });
+    $('btn-slot-white').addEventListener('click', async () => {
+      const doc = state.activeDoc;
+      if (!doc || typeof state.slotModalIndex !== 'number') return;
+      const isCover = doc.mode === 'book' && doc.coverOnRight && state.slotModalIndex === 0;
+      doc.pages = BM.setBlankAtSlot(doc.pages, state.slotModalIndex, isCover ? 'White cover page' : 'White page');
+      $('modal-slot').classList.add('hidden');
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('White blank page added');
+    });
+    $('btn-slot-arrange').addEventListener('click', () => {
+      const pid = state.slotModalPageId;
+      $('modal-slot').classList.add('hidden');
+      if (pid) openArrangeModal(pid);
+    });
+    $('btn-slot-delete-page').addEventListener('click', async () => {
+      const doc = state.activeDoc;
+      if (!doc || !state.slotModalPageId) return;
+      doc.pages = BM.removePageById(doc.pages, state.slotModalPageId, doc.mode);
+      $('modal-slot').classList.add('hidden');
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('Blank page removed');
+    });
+    $('btn-slot-delete-spread').addEventListener('click', async () => {
+      const doc = state.activeDoc;
+      if (!doc || typeof state.slotModalSpreadLeftIdx !== 'number') return;
+      doc.pages = BM.removeSpread(doc.pages, state.slotModalSpreadLeftIdx);
+      $('modal-slot').classList.add('hidden');
+      await persistActiveDoc();
+      renderWorkspace();
+      toast('Empty spread removed');
+    });
   }
 
   /* ----------------------------------------------------------------
@@ -2524,6 +2668,7 @@
       return true;
     }
     const modals = [
+      { id: 'modal-slot', close: () => $('modal-slot').classList.add('hidden') },
       { id: 'modal-camera', close: closeCamera },
       { id: 'modal-editor', close: () => $('modal-editor').classList.add('hidden') },
       { id: 'modal-arrange', close: () => $('modal-arrange').classList.add('hidden') },
