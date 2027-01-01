@@ -28,6 +28,11 @@
     // Retake / Upload slot target
     pendingImportSlot: null,
     retakePageId: null,
+    retakeFromTray: false,
+    savedCamTargetSlot: null,
+    camTrayOpen: false,
+    camTrayIndex: 0,
+    camTrayGrid: false,
     // Arrange modal
     arrangePageId: null,
     arrangeTab: 'relative',
@@ -1049,6 +1054,83 @@
   /* ----------------------------------------------------------------
      Live Camera Scanner + Sequential Retake / Keep & Next
      ---------------------------------------------------------------- */
+  function getCapturedEntries(doc) {
+    if (!doc || !Array.isArray(doc.pages)) return [];
+    const pMap = BM.getPageNumberMap(doc.pages);
+    const list = [];
+    for (let i = 0; i < doc.pages.length; i++) {
+      const p = doc.pages[i];
+      if (!p) continue;
+      const meta = BM.getSpreadMeta(i);
+      list.push({
+        page: p,
+        slotIndex: i,
+        pageNum: pMap.get(p.id) || (list.length + 1),
+        spreadNumber: meta.spreadNumber,
+        side: meta.side
+      });
+    }
+    return list;
+  }
+
+  function updateCameraCapturedPreview() {
+    const doc = state.activeDoc;
+    const entries = getCapturedEntries(doc);
+    const count = entries.length;
+    const badgeEl = $('cam-count-badge');
+    const thumbEl = $('cam-tray-thumb');
+    const emptyIcon = $('cam-tray-empty-icon');
+    const lblEl = $('cam-tray-btn-label');
+    const lastPill = $('btn-cam-last-pill');
+    const lastPillImg = $('cam-last-pill-img');
+    const lastPillText = $('cam-last-pill-text');
+
+    if (badgeEl) badgeEl.textContent = String(count);
+
+    // Find latest entry with an image thumbnail (fallback to latest entry overall)
+    const lastEntry = count ? entries[count - 1] : null;
+    const lastPhoto = [...entries].reverse().find((e) => e.page.type !== 'blank' && e.page.displayDataUrl);
+
+    if (lastPhoto && thumbEl && emptyIcon) {
+      thumbEl.src = lastPhoto.page.displayDataUrl;
+      thumbEl.classList.remove('hidden');
+      emptyIcon.classList.add('hidden');
+    } else if (thumbEl && emptyIcon) {
+      thumbEl.removeAttribute('src');
+      thumbEl.classList.add('hidden');
+      emptyIcon.classList.remove('hidden');
+    }
+
+    if (lblEl) {
+      lblEl.textContent = count > 0 ? 'Check' : 'Photos';
+    }
+
+    // Show quick floating pill above shutter on live viewfinder when NOT in post-shot review or retake
+    const inReview = !$('cam-review').classList.contains('hidden');
+    const showPill = Boolean(lastEntry && !inReview && !state.retakePageId && !state.camTrayOpen);
+    if (lastPill) {
+      lastPill.classList.toggle('hidden', !showPill);
+      if (showPill) {
+        if (lastEntry.page.type !== 'blank' && lastEntry.page.displayDataUrl) {
+          lastPillImg.src = lastEntry.page.displayDataUrl;
+          lastPillImg.classList.remove('hidden');
+        } else {
+          lastPillImg.classList.add('hidden');
+        }
+        const where = doc.mode === 'book'
+          ? `Spread ${lastEntry.spreadNumber} ${lastEntry.side.toUpperCase()} · P.${lastEntry.pageNum}`
+          : `Page ${lastEntry.pageNum}`;
+        lastPillText.textContent = `Last: ${where} · Tap to check`;
+      }
+    }
+
+    // Keep post-shot review button label clear during in-session retake
+    const keepDoneBtn = $('btn-cam-keep-done');
+    if (keepDoneBtn) {
+      keepDoneBtn.textContent = state.retakeFromTray ? 'Keep & Review' : 'Keep & Finish';
+    }
+  }
+
   function updateCameraSlotUI() {
     const doc = state.activeDoc;
     if (!doc) return;
@@ -1057,7 +1139,17 @@
     const sideLabel = $('frame-side-label');
     const bookBar = $('cam-book-bar');
 
-    if (isBook) {
+    if (state.retakePageId) {
+      const entries = getCapturedEntries(doc);
+      const target = entries.find((e) => e.page.id === state.retakePageId);
+      const label = target
+        ? (isBook ? `Retaking Spread ${target.spreadNumber} · ${target.side.toUpperCase()} (P.${target.pageNum})` : `Retaking Page ${target.pageNum}`)
+        : 'Retaking Page';
+      indicator.textContent = label;
+      sideLabel.textContent = 'RETAKE';
+      sideLabel.classList.remove('hidden');
+      bookBar.classList.add('hidden');
+    } else if (isBook) {
       const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, state.camTargetSlot);
       const sideText = meta.side === 'left' ? 'LEFT' : 'RIGHT';
       indicator.textContent = `Spread ${meta.spreadNumber} · ${sideText} Page`;
@@ -1068,13 +1160,139 @@
       $('btn-cam-side-right').classList.toggle('active', meta.side === 'right');
     } else {
       const count = BM.compactPagesOnly(doc.pages || []).length;
-      indicator.textContent = state.retakePageId
-        ? 'Retaking Page'
-        : `Single · Page ${count + 1}`;
+      indicator.textContent = `Single · Page ${count + 1}`;
       sideLabel.classList.add('hidden');
       bookBar.classList.add('hidden');
     }
-    $('cam-count-badge').textContent = String(state.camSessionCount);
+    updateCameraCapturedPreview();
+  }
+
+  function getNextSlotSummary(doc) {
+    if (!doc) return '';
+    if (state.retakePageId) {
+      const target = getCapturedEntries(doc).find((e) => e.page.id === state.retakePageId);
+      if (target) return `Retaking: Page ${target.pageNum}`;
+    }
+    if (doc.mode === 'book') {
+      const meta = BM.describeNextCaptureSlot(doc.pages || [], doc.coverOnRight, state.camTargetSlot);
+      return `Next: Spread ${meta.spreadNumber} · ${meta.side.toUpperCase()}`;
+    }
+    const count = BM.compactPagesOnly(doc.pages || []).length;
+    return `Next: Page ${count + 1}`;
+  }
+
+  function openCamTray(selectIndex = null) {
+    const entries = getCapturedEntries(state.activeDoc);
+    if (!entries.length) {
+      toast('No photos captured yet');
+      return;
+    }
+    state.camTrayOpen = true;
+    state.camTrayGrid = false;
+    state.camTrayIndex = (selectIndex !== null && selectIndex >= 0 && selectIndex < entries.length)
+      ? selectIndex
+      : entries.length - 1;
+    $('cam-tray').classList.remove('hidden');
+    updateCameraCapturedPreview();
+    renderCamTray();
+  }
+
+  function closeCamTray() {
+    state.camTrayOpen = false;
+    $('cam-tray').classList.add('hidden');
+    updateCameraSlotUI();
+  }
+
+  function renderCamTray() {
+    const doc = state.activeDoc;
+    const entries = getCapturedEntries(doc);
+    if (!entries.length) {
+      closeCamTray();
+      return;
+    }
+    state.camTrayIndex = Math.max(0, Math.min(state.camTrayIndex, entries.length - 1));
+    const current = entries[state.camTrayIndex];
+
+    const sessionNote = state.camSessionCount > 0 ? ` · ${state.camSessionCount} new` : '';
+    $('cam-tray-title').textContent = `Captured (${entries.length}${sessionNote})`;
+    $('cam-tray-subtitle').textContent = getNextSlotSummary(doc);
+
+    const stage = $('cam-tray-stage');
+    const grid = $('cam-tray-grid');
+    const strip = $('cam-tray-strip');
+    const toggleBtn = $('btn-tray-view-toggle');
+
+    stage.classList.toggle('hidden', state.camTrayGrid);
+    strip.classList.toggle('hidden', state.camTrayGrid);
+    grid.classList.toggle('hidden', !state.camTrayGrid);
+    toggleBtn.setAttribute('aria-pressed', String(state.camTrayGrid));
+
+    // Render large selected preview
+    const previewImg = $('cam-tray-preview-img');
+    const blankCard = $('cam-tray-blank-card');
+    const badge = $('cam-tray-preview-badge');
+    const isLatest = state.camTrayIndex === entries.length - 1;
+
+    if (current.page.type === 'blank' || !current.page.displayDataUrl) {
+      previewImg.classList.add('hidden');
+      blankCard.classList.remove('hidden');
+    } else {
+      previewImg.src = current.page.displayDataUrl;
+      previewImg.classList.remove('hidden');
+      blankCard.classList.add('hidden');
+    }
+
+    const posText = doc.mode === 'book'
+      ? `Spread ${current.spreadNumber} · ${current.side.toUpperCase()} · P.${current.pageNum}`
+      : `Page ${current.pageNum} of ${entries.length}`;
+    badge.textContent = isLatest ? `${posText} · Latest` : posText;
+
+    $('btn-tray-prev').disabled = state.camTrayIndex <= 0;
+    $('btn-tray-next').disabled = state.camTrayIndex >= entries.length - 1;
+    $('btn-tray-retake').textContent = `Retake P.${current.pageNum}`;
+
+    // Render horizontal filmstrip
+    strip.innerHTML = '';
+    entries.forEach((entry, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cam-strip-thumb' + (idx === state.camTrayIndex ? ' active' : '');
+      btn.innerHTML = (entry.page.type === 'blank' || !entry.page.displayDataUrl)
+        ? `<div class="cam-strip-blank">Blank</div><span class="cam-strip-num">P.${entry.pageNum}</span>`
+        : `<img src="${entry.page.displayDataUrl}" alt="Page ${entry.pageNum}"><span class="cam-strip-num">P.${entry.pageNum}</span>`;
+      btn.addEventListener('click', () => {
+        state.camTrayIndex = idx;
+        renderCamTray();
+      });
+      strip.appendChild(btn);
+    });
+    const activeThumb = strip.children[state.camTrayIndex];
+    if (activeThumb && activeThumb.scrollIntoView) {
+      activeThumb.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
+
+    // Render grid overview if active
+    if (state.camTrayGrid) {
+      grid.innerHTML = '';
+      entries.forEach((entry, idx) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'cam-grid-item' + (idx === state.camTrayIndex ? ' active' : '');
+        const latestTag = idx === entries.length - 1 ? '<span class="cam-thumb-latest">Last</span>' : '';
+        const lbl = doc.mode === 'book'
+          ? `P.${entry.pageNum} · ${entry.side[0].toUpperCase()}`
+          : `P.${entry.pageNum}`;
+        card.innerHTML = (entry.page.type === 'blank' || !entry.page.displayDataUrl)
+          ? `<div class="cam-strip-blank">Blank Page</div>${latestTag}<span class="cam-thumb-label">${lbl}</span>`
+          : `<img src="${entry.page.displayDataUrl}" alt="Page ${entry.pageNum}">${latestTag}<span class="cam-thumb-label">${lbl}</span>`;
+        card.addEventListener('click', () => {
+          state.camTrayIndex = idx;
+          state.camTrayGrid = false;
+          renderCamTray();
+        });
+        grid.appendChild(card);
+      });
+    }
   }
 
   async function startCameraStream() {
@@ -1130,11 +1348,16 @@
   function openCamera(targetSlot = null, retakePageId = null) {
     state.camTargetSlot = targetSlot;
     state.retakePageId = retakePageId;
+    state.retakeFromTray = false;
+    state.savedCamTargetSlot = null;
+    state.camTrayOpen = false;
+    state.camTrayGrid = false;
     state.camSessionCount = 0;
     state.pendingShotRaw = null;
     state.pendingShotFilter = 'magic';
     state.pendingShotRotation = 0;
 
+    $('cam-tray').classList.add('hidden');
     $('cam-review').classList.add('hidden');
     $('cam-controls').classList.remove('hidden');
     $('camera-preview-canvas').classList.add('hidden');
@@ -1148,8 +1371,13 @@
 
   function closeCamera() {
     stopCameraStream();
+    $('cam-tray').classList.add('hidden');
     $('modal-camera').classList.add('hidden');
+    state.camTrayOpen = false;
+    state.camTrayGrid = false;
     state.retakePageId = null;
+    state.retakeFromTray = false;
+    state.savedCamTargetSlot = null;
     state.pendingShotRaw = null;
     renderWorkspace();
   }
@@ -1163,12 +1391,15 @@
       btn.classList.toggle('active', btn.dataset.filter === state.pendingShotFilter);
     });
 
+    $('cam-tray').classList.add('hidden');
+    state.camTrayOpen = false;
     $('camera-video').classList.add('hidden');
     $('camera-frame-guide').classList.add('hidden');
     $('camera-fallback').classList.add('hidden');
     $('camera-preview-canvas').classList.remove('hidden');
     $('cam-controls').classList.add('hidden');
     $('cam-review').classList.remove('hidden');
+    updateCameraCapturedPreview();
 
     await renderShotPreview();
   }
@@ -1203,7 +1434,10 @@
     }, 0.85);
 
     if (state.retakePageId) {
-      const target = (doc.pages || []).find((p) => p && p.id === state.retakePageId);
+      const targetId = state.retakePageId;
+      const wasFromTray = state.retakeFromTray;
+      const restoreSlot = state.savedCamTargetSlot;
+      const target = (doc.pages || []).find((p) => p && p.id === targetId);
       if (target) {
         target.type = 'image';
         target.rawDataUrl = state.pendingShotRaw;
@@ -1214,7 +1448,22 @@
       }
       await persistActiveDoc();
       state.retakePageId = null;
+      state.retakeFromTray = false;
+      state.savedCamTargetSlot = null;
+      state.camTargetSlot = restoreSlot;
       toast('Page updated');
+
+      if (wasFromTray) {
+        const updatedEntries = getCapturedEntries(doc);
+        const updatedIdx = updatedEntries.findIndex((e) => e.page.id === targetId);
+        returnToLiveCamera();
+        if (!keepGoing) {
+          // "Keep & Review" returns directly to the Captured Photos Reviewer on that updated page
+          openCamTray(updatedIdx >= 0 ? updatedIdx : updatedEntries.length - 1);
+        }
+        return;
+      }
+
       closeCamera();
       return;
     }
@@ -1315,6 +1564,9 @@
     state.pendingImportSlot = null;
     await persistActiveDoc();
     renderWorkspace();
+    if (!$('modal-camera').classList.contains('hidden')) {
+      updateCameraSlotUI();
+    }
     toast(`Added ${arr.length} ${arr.length === 1 ? 'page' : 'pages'}`);
   }
 
@@ -2387,6 +2639,71 @@
     $('btn-cam-retake').addEventListener('click', returnToLiveCamera);
     $('btn-cam-keep-next').addEventListener('click', () => commitPendingShot(true));
     $('btn-cam-keep-done').addEventListener('click', () => commitPendingShot(false));
+
+    // Captured Photos Cross-Check Overlay inside Camera
+    $('btn-cam-review-tray').addEventListener('click', () => openCamTray());
+    $('btn-cam-last-pill').addEventListener('click', () => openCamTray());
+    $('btn-tray-back').addEventListener('click', closeCamTray);
+    $('btn-tray-continue').addEventListener('click', closeCamTray);
+    $('btn-tray-done').addEventListener('click', closeCamera);
+    $('btn-tray-view-toggle').addEventListener('click', () => {
+      state.camTrayGrid = !state.camTrayGrid;
+      renderCamTray();
+    });
+    $('btn-tray-prev').addEventListener('click', () => {
+      state.camTrayIndex = Math.max(0, state.camTrayIndex - 1);
+      renderCamTray();
+    });
+    $('btn-tray-next').addEventListener('click', () => {
+      const entries = getCapturedEntries(state.activeDoc);
+      state.camTrayIndex = Math.min(entries.length - 1, state.camTrayIndex + 1);
+      renderCamTray();
+    });
+    $('btn-tray-retake').addEventListener('click', () => {
+      const doc = state.activeDoc;
+      const entries = getCapturedEntries(doc);
+      const current = entries[state.camTrayIndex];
+      if (!current) return;
+      state.savedCamTargetSlot = state.camTargetSlot;
+      state.retakePageId = current.page.id;
+      state.retakeFromTray = true;
+      state.camTargetSlot = current.slotIndex;
+      state.camTrayOpen = false;
+      $('cam-tray').classList.add('hidden');
+      returnToLiveCamera();
+      toast(`Point camera at Page ${current.pageNum} to retake`);
+    });
+    $('btn-tray-delete').addEventListener('click', async () => {
+      const doc = state.activeDoc;
+      const entries = getCapturedEntries(doc);
+      const current = entries[state.camTrayIndex];
+      if (!doc || !current) return;
+      doc.pages = BM.removePageById(doc.pages, current.page.id, doc.mode, doc.coverOnRight);
+      await persistActiveDoc();
+      state.camTrayIndex = Math.max(0, state.camTrayIndex - 1);
+      toast(`Deleted Page ${current.pageNum}`);
+      const remaining = getCapturedEntries(doc);
+      if (!remaining.length) {
+        closeCamTray();
+      } else {
+        renderCamTray();
+      }
+      updateCameraSlotUI();
+    });
+    let trayTouchX = null;
+    $('cam-tray-stage').addEventListener('touchstart', (e) => {
+      trayTouchX = e.changedTouches[0].clientX;
+    }, { passive: true });
+    $('cam-tray-stage').addEventListener('touchend', (e) => {
+      if (trayTouchX === null) return;
+      const dx = e.changedTouches[0].clientX - trayTouchX;
+      trayTouchX = null;
+      if (Math.abs(dx) < 44) return;
+      const entries = getCapturedEntries(state.activeDoc);
+      if (dx < 0) state.camTrayIndex = Math.min(entries.length - 1, state.camTrayIndex + 1);
+      else state.camTrayIndex = Math.max(0, state.camTrayIndex - 1);
+      renderCamTray();
+    }, { passive: true });
 
     // Arrange modal
     $('btn-arrange-close').addEventListener('click', () => $('modal-arrange').classList.add('hidden'));

@@ -7,6 +7,7 @@ A mobile-first **Document & Book Scanner** built as both an **Android APK** (`co
 1. **Single Pages Mode (Stack)**
    - Snap page after page sequentially with live rear-camera capture (`getUserMedia` + native Android camera fallback).
    - Instant post-shot review: **Retake**, **Rotate 90°**, **Filters** (`Original`, `Magic Color`, `B&W Scan`, `Grayscale`), **Keep & Next**, or **Keep & Finish**.
+   - **In-Camera Captured Photos Cross-Check:** Live last-shot thumbnail badge, **"Last: P.X · Tap to check"** pill, full-screen reviewer (filmstrip + grid view + **Next page** indicator), and in-session **Retake / Delete** without closing the camera.
    - Multi-select Gallery import, quick Move Up/Down, margin trim cropper, and page labels.
 
 2. **Book Mode (Left / Right Spread System)**

@@ -106,7 +106,7 @@
         </section>
 
         <footer class="library-footer">
-          <span id="app-version-label">FolioScan v1.2.1</span>
+          <span id="app-version-label">FolioScan v1.2.2</span>
           <button id="btn-check-updates" class="btn btn-text btn-sm" type="button">Check for updates</button>
         </footer>
       </main>
@@ -191,6 +191,7 @@
         <button id="btn-cam-flip" class="cam-icon-btn hidden" type="button" aria-label="Switch camera">
           <svg viewBox="0 0 24 24" class="icon"><path d="M20 7h-3l-2-2H9L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Z"/><path d="m9 13 2-2 2 2M15 13l-2 2-2-2"/></svg>
         </button>
+        <button id="btn-cam-done" class="btn btn-primary btn-sm cam-done-pill" type="button">Done</button>
       </div>
     </div>
 
@@ -204,6 +205,11 @@
         <span class="corner br"></span>
         <span id="frame-side-label" class="frame-side-label hidden">LEFT PAGE</span>
       </div>
+      <!-- Quick cross-check pill showing last captured photo -->
+      <button id="btn-cam-last-pill" class="cam-last-pill hidden" type="button" aria-label="Review captured photos">
+        <img id="cam-last-pill-img" src="" alt="">
+        <span id="cam-last-pill-text">Last: P.1 · Tap to check</span>
+      </button>
       <div id="camera-fallback" class="camera-fallback hidden">
         <svg viewBox="0 0 24 24" class="icon icon-lg"><path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8Z"/><circle cx="12" cy="13" r="3.5"/></svg>
         <p id="camera-fallback-msg">Camera stream unavailable in this browser view. Use your phone camera or pick a photo.</p>
@@ -229,9 +235,13 @@
       <button id="btn-cam-shutter" class="shutter-btn" type="button" aria-label="Capture page">
         <span class="shutter-inner"></span>
       </button>
-      <button id="btn-cam-done" class="cam-util-btn" type="button">
-        <span id="cam-count-badge" class="cam-count-badge">0</span>
-        <span>Done</span>
+      <button id="btn-cam-review-tray" class="cam-util-btn cam-tray-trigger" type="button" aria-label="Cross-check captured photos">
+        <span id="cam-tray-thumb-wrap" class="cam-tray-thumb-wrap">
+          <img id="cam-tray-thumb" class="cam-tray-thumb hidden" src="" alt="">
+          <svg id="cam-tray-empty-icon" viewBox="0 0 24 24" class="icon"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6"/></svg>
+          <span id="cam-count-badge" class="cam-count-badge cam-thumb-badge">0</span>
+        </span>
+        <span id="cam-tray-btn-label">Photos</span>
       </button>
     </div>
 
@@ -250,6 +260,54 @@
         <button id="btn-cam-retake" class="btn btn-cam-ghost" type="button">Retake</button>
         <button id="btn-cam-keep-done" class="btn btn-cam-ghost" type="button">Keep &amp; Finish</button>
         <button id="btn-cam-keep-next" class="btn btn-primary" type="button">Keep &amp; Next</button>
+      </div>
+    </div>
+
+    <!-- CAPTURED PHOTOS CROSS-CHECK OVERLAY (Review / Retake / Continue without closing camera) -->
+    <div id="cam-tray" class="cam-tray-overlay hidden" role="dialog" aria-modal="true" aria-label="Captured photos">
+      <div class="camera-topbar cam-tray-topbar">
+        <button id="btn-tray-back" class="btn btn-cam-ghost btn-sm" type="button">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M15 18l-6-6 6-6"/></svg>
+          Camera
+        </button>
+        <div class="cam-tray-title-wrap">
+          <strong id="cam-tray-title">Captured (0)</strong>
+          <span id="cam-tray-subtitle" class="cam-tray-subtitle">Next: Page 1</span>
+        </div>
+        <button id="btn-tray-view-toggle" class="cam-icon-btn" type="button" aria-label="Toggle grid view" title="Grid / Single">
+          <svg viewBox="0 0 24 24" class="icon"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        </button>
+      </div>
+
+      <!-- Large single-photo cross-check stage -->
+      <div id="cam-tray-stage" class="cam-tray-stage">
+        <button id="btn-tray-prev" class="cam-tray-nav-btn prev" type="button" aria-label="Previous captured photo">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
+        <div id="cam-tray-preview-wrap" class="cam-tray-preview-wrap">
+          <img id="cam-tray-preview-img" class="cam-tray-preview-img" src="" alt="Captured page preview">
+          <div id="cam-tray-blank-card" class="cam-tray-blank-card hidden">Blank Page</div>
+          <span id="cam-tray-preview-badge" class="cam-tray-preview-badge">P.1</span>
+        </div>
+        <button id="btn-tray-next" class="cam-tray-nav-btn next" type="button" aria-label="Next captured photo">
+          <svg viewBox="0 0 24 24" class="icon"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
+
+      <!-- Optional grid overview of all captured photos -->
+      <div id="cam-tray-grid" class="cam-tray-grid hidden"></div>
+
+      <!-- Scrollable thumbnail filmstrip -->
+      <div id="cam-tray-strip" class="cam-tray-strip" aria-label="All captured pages"></div>
+
+      <!-- Actions for cross-checked photo + continue scanning -->
+      <div class="cam-tray-footer">
+        <div class="cam-tray-action-row">
+          <button id="btn-tray-delete" class="btn btn-cam-ghost btn-sm cam-tray-del-btn" type="button">Delete</button>
+          <button id="btn-tray-retake" class="btn btn-cam-ghost btn-sm" type="button">Retake</button>
+          <button id="btn-tray-done" class="btn btn-cam-ghost btn-sm" type="button">Finish</button>
+        </div>
+        <button id="btn-tray-continue" class="btn btn-primary btn-block" type="button">Continue Scanning</button>
       </div>
     </div>
   </div>
