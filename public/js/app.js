@@ -1766,27 +1766,30 @@
     // Render instant preview immediately BEFORE edge detection completes
     await renderShotPreview();
 
-    // Auto-detect rectangular page edges & straighten cleanly
-    try {
-      const detected = await Img.detectDocumentQuad(rawDataUrl);
-      if (state.pendingShotRaw !== rawDataUrl) return;
-      if (detected) {
-        state.pendingShotQuad = detected;
-        state.pendingAutoCrop = true;
-        toast('Edges auto-straightened');
-        updateCamReviewChips();
-        await renderShotPreview();
-      } else {
+    // Run auto-edge detection asynchronously so the user is never blocked!
+    setTimeout(async () => {
+      try {
+        if (state.pendingShotRaw !== rawDataUrl) return;
+        const detected = await Img.detectDocumentQuad(rawDataUrl);
+        if (state.pendingShotRaw !== rawDataUrl) return;
+        if (detected) {
+          state.pendingShotQuad = detected;
+          state.pendingAutoCrop = true;
+          toast('Edges auto-straightened');
+          updateCamReviewChips();
+          await renderShotPreview();
+        } else {
+          state.pendingShotQuad = null;
+          state.pendingAutoCrop = false;
+          updateCamReviewChips();
+        }
+      } catch (err) {
+        console.warn('Auto-edge detect skipped:', err);
         state.pendingShotQuad = null;
         state.pendingAutoCrop = false;
         updateCamReviewChips();
       }
-    } catch (err) {
-      console.warn('Auto-edge detect skipped:', err);
-      state.pendingShotQuad = null;
-      state.pendingAutoCrop = false;
-      updateCamReviewChips();
-    }
+    }, 30);
   }
 
   async function renderShotPreview() {
@@ -1796,7 +1799,7 @@
       filter: state.camEdgeEditing ? 'original' : state.pendingShotFilter,
       rotation: state.pendingShotRotation,
       quad: applyQuad ? getActivePreviewQuadRotated() : null,
-      maxDim: 800,
+      maxDim: 640,
       skipSharpen: true
     });
     if (state.camEdgeEditing) {
@@ -1823,15 +1826,12 @@
   async function commitPendingShot(keepGoing) {
     if (!state.pendingShotRaw || !state.activeDoc) return;
     const doc = state.activeDoc;
+    const rawDataUrl = state.pendingShotRaw;
+    const filter = state.pendingShotFilter;
+    const rotation = state.pendingShotRotation;
     const appliedQuad = (state.pendingAutoCrop && state.pendingShotQuad)
       ? getActivePreviewQuadRotated()
       : null;
-    const { displayDataUrl, thumbDataUrl } = await Img.processPageWithThumb(state.pendingShotRaw, {
-      filter: state.pendingShotFilter,
-      rotation: state.pendingShotRotation,
-      quad: appliedQuad,
-      maxDim: 1600
-    }, 0.84);
 
     if (state.retakePageId) {
       const targetId = state.retakePageId;
@@ -1840,15 +1840,32 @@
       const target = (doc.pages || []).find((p) => p && p.id === targetId);
       if (target) {
         target.type = 'image';
-        target.rawDataUrl = state.pendingShotRaw;
-        target.displayDataUrl = displayDataUrl;
-        target.thumbDataUrl = thumbDataUrl;
-        target.filter = state.pendingShotFilter;
-        target.rotation = state.pendingShotRotation;
+        target.rawDataUrl = rawDataUrl;
+        target.displayDataUrl = rawDataUrl;
+        target.thumbDataUrl = rawDataUrl;
+        target.filter = filter;
+        target.rotation = rotation;
         target.quad = appliedQuad;
         target.crop = { top: 0, bottom: 0, left: 0, right: 0 };
         target.hasExternalImages = true;
-        Store.savePageAndMeta(doc, target).catch((err) => console.warn('Page save failed:', err));
+        setTimeout(async () => {
+          try {
+            const { displayDataUrl, thumbDataUrl } = await Img.processPageWithThumb(rawDataUrl, {
+              filter,
+              rotation,
+              quad: appliedQuad,
+              maxDim: 1400
+            }, 0.82);
+            if (target.rawDataUrl === rawDataUrl) {
+              target.displayDataUrl = displayDataUrl;
+              target.thumbDataUrl = thumbDataUrl;
+              updateCameraCapturedPreview();
+              Store.savePageAndMeta(doc, target).catch((err) => console.warn('Page save failed:', err));
+            }
+          } catch (err) {
+            console.warn('Background page process failed:', err);
+          }
+        }, 0);
       }
       state.retakePageId = null;
       state.retakeFromTray = false;
@@ -1874,13 +1891,13 @@
       id: makeId('pg'),
       type: 'image',
       note: '',
-      filter: state.pendingShotFilter,
-      rotation: state.pendingShotRotation,
+      filter,
+      rotation,
       quad: appliedQuad,
       crop: { top: 0, bottom: 0, left: 0, right: 0 },
-      rawDataUrl: state.pendingShotRaw,
-      displayDataUrl,
-      thumbDataUrl,
+      rawDataUrl,
+      displayDataUrl: rawDataUrl,
+      thumbDataUrl: rawDataUrl,
       hasExternalImages: true,
       createdAt: Date.now()
     };
@@ -1896,13 +1913,34 @@
     }
 
     state.camSessionCount += 1;
-    Store.savePageAndMeta(doc, newPage).catch((err) => console.warn('Page save failed:', err));
 
+    // Return to live camera immediately for zero-lag continuous shooting!
     if (keepGoing) {
       returnToLiveCamera();
     } else {
       closeCamera();
     }
+
+    // Polish filter/perspective & persist in the background so the next shot is instant
+    setTimeout(async () => {
+      try {
+        const { displayDataUrl, thumbDataUrl } = await Img.processPageWithThumb(rawDataUrl, {
+          filter,
+          rotation,
+          quad: appliedQuad,
+          maxDim: 1400
+        }, 0.82);
+        if (newPage.rawDataUrl === rawDataUrl) {
+          newPage.displayDataUrl = displayDataUrl;
+          newPage.thumbDataUrl = thumbDataUrl;
+          updateCameraCapturedPreview();
+          Store.savePageAndMeta(doc, newPage).catch((err) => console.warn('Page save failed:', err));
+        }
+      } catch (err) {
+        console.warn('Background page process failed:', err);
+        Store.savePageAndMeta(doc, newPage).catch(() => {});
+      }
+    }, 0);
   }
 
   /* ----------------------------------------------------------------
@@ -3130,18 +3168,8 @@
       const btn = $('btn-cam-shutter');
       btn.disabled = true;
       try {
-        let raw = null;
-        if (state.imageCapture && typeof state.imageCapture.takePhoto === 'function') {
-          try {
-            const blob = await state.imageCapture.takePhoto();
-            raw = await Img.blobToDataUrl(blob, 2200, 0.92);
-          } catch (_) {
-            raw = null;
-          }
-        }
-        if (!raw) {
-          raw = Img.captureVideoFrame($('camera-video'), 2200, 0.92);
-        }
+        // Grab live viewfinder frame directly (~20ms) instead of slow takePhoto() (2–4s)
+        const raw = Img.captureVideoFrame($('camera-video'), 1600, 0.85);
         await showShotReview(raw);
       } finally {
         btn.disabled = false;
